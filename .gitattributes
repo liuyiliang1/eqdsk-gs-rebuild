@@ -1,0 +1,14 @@
+# This repo is consumed on both Windows and Linux (JOREK cluster).
+# Pure LF everywhere: CRLF in a .py / profile file breaks parsing and
+# silently corrupts two-column numeric tables.
+* text=auto eol=lf
+
+*.py   text eol=lf
+*.md   text eol=lf
+*.csv  text eol=lf
+*.txt  text eol=lf
+*.dat  text eol=lf
+
+# Solved equilibria and gfiles are data, not code: never diff them textually.
+*.h5   binary
+*.eqdsk binary

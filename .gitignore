@@ -1,0 +1,40 @@
+# -*- coding: utf-8 -*-
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyc
+.venv/
+venv/
+
+# build artefacts
+build/
+dist/
+*.egg-info/
+
+# local run output -- NEVER commit a solved equilibrium, it is data not code
+_regress/
+out/
+*.out/
+
+# editor
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+_scratch/
+
+# solved equilibria, profile files and device data are DATA, not code
+*.dat
+*.h5
+*.vtk
+jorek_density
+jorek_temperature
+jorek_ffprime
+examples/ehl_*.csv
+
+# internal one-shot helpers, not part of the tool
+_push_to_github.sh

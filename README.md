@@ -1,0 +1,576 @@
+# eqdsk-gs-rebuild
+
+![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+![License](https://img.shields.io/badge/license-MIT-green.svg)
+![Status](https://img.shields.io/badge/status-0.1%20research-orange.svg)
+
+Rebuild a tokamak equilibrium from a reference **EFIT g-file** plus a **target profile table**,
+and hand the four files JOREK needs at startup to the solver.
+
+The reference g-file contributes the *plasma boundary contour*, the *divertor topology* and the
+*shape of `FF'(psi)`*; the target table contributes `n_e(psi_N)`, `T_e(psi_N)`, `T_i(psi_N)` and
+`p(psi_N)`. Everything else is solved, not copied. A second mode inverts the steady-state
+energy and particle balance and answers a different question: **which `ZK_perp` / `D_perp`
+actually hold that profile, given the heating power you intend to apply?**
+
+Written by the repository owner together with two AI assistants — **Google Gemini** and
+**DeepSeek** (see [Acknowledgements](#acknowledgements)).
+
+---
+
+## Contents
+
+| | |
+|---|---|
+| [Install](#install) | three commands, no system packages |
+| [Quick start](#quick-start) | rebuild an equilibrium from the bundled example target |
+| [The reference case](#the-reference-case) | what the reference g-file is, and why it is not shipped |
+| [Inputs](#inputs) | g-file and target-table formats |
+| [Outputs](#outputs) | the four JOREK files and the two reports |
+| [How the chain works](#how-the-chain-works-and-why-each-link-exists) | the five links, and the failure each one prevents |
+| [Conventions that must not be guessed](#conventions-that-must-not-be-guessed) | normalisation and the model600 variable map |
+| [Plasma current and FF'](#plasma-current-and-ff) | why `k` is not `Ip_target/Ip` |
+| [Boundary geometry](#boundary-geometry-x-point-and-psi-at-the-axis) | X-point drift, `--edge-snap`, `--pin-axis-psi` |
+| [Inverse transport](#inverse-transport-which-zk_perp--d_perp-keep-a-profile-steady) | the second mode |
+| [Command-line reference](#command-line-reference) | both entry points |
+| [Tests](#tests-the-nine-rung-ladder) | the rung ladder and its measured output |
+| [Limitations](#limitations-and-known-issues) | read this before trusting a number |
+| [Contributing](#contributing) · [Citation](#citation) · [License](#license) | |
+
+---
+
+## What this is, and what it is not
+
+It **is** a fixed-boundary Grad–Shafranov solver with a documented, tested path from
+"here is the equilibrium I want" to "here is a JOREK case that starts".
+
+It is **not** an equilibrium reconstruction code: it does not fit magnetic diagnostics, and it
+does not try to reproduce the reference field. A g-file from a *free-boundary* EFIT reconstruction
+is not a solution of the *fixed-boundary* problem, so "field matches the reference" is not a
+meaningful pass criterion and is not attempted (see [Limitations](#limitations-and-known-issues)).
+
+Status: research code, `0.x`, no API-stability promise. The physics conventions are pinned to
+JOREK `model600` sources, with the exact file:line references kept in the code docstrings.
+
+---
+
+## Install
+
+Requires Python 3.10+ (NumPy 2 / SciPy / a compiled `gmsh` extension).
+
+```bash
+git clone https://github.com/liuyiliang1/eqdsk-gs-rebuild.git
+cd eqdsk-gs-rebuild
+python -m venv .venv
+. .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -e .
+```
+
+`pip install -e .` installs the package and the two console scripts
+`eqdsk-gs-rebuild` and `eqdsk-transport-inverse`. Running `python -m eqdsk_gs_rebuild` works
+identically without installing, as long as the repository root is on `sys.path`.
+
+Dependencies (from `requirements.txt`): `numpy>=2.0`, `scipy>=1.10`, `gmsh>=4.11`,
+`scikit-fem>=8.0`. Nothing else, and no system-level mesh library.
+`h5py` is needed **only** by `tests/validate_against_real_run.py`.
+
+> **Licence note on `gmsh`:** the `gmsh` Python wheel ships the GPL-licensed Gmsh SDK.
+> This project's own code is MIT, but a *binary distribution* that bundles `gmsh` inherits GPL
+> obligations. Installing `gmsh` at run time (as here) or shipping it separately avoids that.
+
+---
+
+## Quick start
+
+A full rebuild needs a g-file, which is not shipped (see the next section). The mechanical
+parts of the pipeline — profile writing, the inverse-transport round trip, the contour
+oracle — run without one:
+
+```bash
+python -m eqdsk_gs_rebuild --help
+python tests/rung2_operator_order.py        # discretisation order, synthesises its own case
+python tests/rung6_profile_files.py         # JOREK profile-file format, synthesises its own case
+python tests/run_all.py                     # the whole ladder; rungs without a g-file print SKIP
+```
+
+With a g-file of your own:
+
+```bash
+python -m eqdsk_gs_rebuild \
+  --reference /path/to/your/gfile \
+  --target    examples/synthetic_target.csv \
+  --outdir    out/rebuild
+```
+
+`examples/synthetic_target.csv` is a 201-row *analytic* target table (`psi_N` 0 to 1) that ships
+with the repository: `n_e = 9.0 x 10^19 m^-3` on axis falling as `sqrt(1 - 0.8 psi_N^2)`,
+`T_e = 12 (1 - psi_N^2)^1.5 + 0.02 keV`, `T_i = 1.5 T_e`, axis pressure 433 kPa. None of it comes
+from a specific machine -- it exists so the pipeline has a runnable example, not a measurement
+(see [Data and redistribution](#data-and-redistribution)).
+
+A run takes seconds to a minute on a laptop for the fixed-boundary mode; the free-boundary
+exterior mode and `--verify-jorek` cost more (P2 meshes, coil feedback iterations).
+
+---
+
+## The reference case
+
+The code was developed and validated on one in-house case, described here so that the numbers
+quoted elsewhere in this README can be reproduced conceptually, and so that anyone pointing
+the tool at their own machine knows which quantities were held fixed.
+
+The source comments abbreviate this case as **EHL** — and the specific run as `EHL 3900` or
+plain `3900`. Wherever a docstring or comment says "the EHL case", it means exactly the numbers
+in the table below; no other device data is implied.
+
+| quantity | value |
+|---|---|
+| equilibrium type | EFIT `g-file` (EQDSK standard), free-boundary reconstruction of an H-mode discharge |
+| grid | `129 × 129`, `R = 0.40 … 2.50 m`, `Z = -2.80 … 2.80 m` |
+| plasma current | 3.0 MA |
+| toroidal field at the axis | 3.0 T |
+| magnetic axis | `R_axis = 1.34794 m` (reference); the solver lands at `1.34339 m` |
+| topology | double null (upper and lower X point) |
+| separatrix, outer / inner midplane | `R = 1.8906 m` / `R = 0.4786 m` |
+| LCFS area (shoelace, from the contour) | 2.606975 m² |
+| axis pressure of the target | 590.47 kPa |
+| SOL extension of the target table | `psi_N` 1.0 to 1.4 (`--sol-extension 0.4`, dimensionless -- not metres) |
+
+**The g-file itself is not redistributed.** It is a machine-specific reconstruction owned by
+the institution that produced it; the repository ships the *numbers above* and one analytic
+example table, not the file. Bring your own g-file.
+
+Two properties of this kind of g-file are worth knowing before you point the tool at one:
+
+* **The header's `ssibry` is not always self-consistent with the `psirz` block.** On the
+  in-house case the outer midplane point sits at `psi = -0.0479` while `ssibry = -0.1143`,
+  which would label that point `psi_N = 1.124`; the X points are consistent to `1e-4`.
+  Locating the separatrix from `ssibry` alone therefore moves the boundary by ~3.8 cm.
+  The code takes the boundary from the contour level set, not from the header.
+* **Values are in Wb/rad and the signs matter.** `psi` is negative at the axis and near zero
+  at the boundary; `psi_N = (psi - psi_ax) / (psi_bnd - psi_ax)` is the only normalisation used
+  internally.
+
+---
+
+## Inputs
+
+### Reference g-file
+
+Any EQDSK file readable by the built-in reader (`eqdsk_gs_rebuild/gfile_io.py`): ASCII, the
+usual 5-line header followed by `nh`-row `psirz` blocks and the 1-D `fpol` / `pres` / `ffprim`
+/ `pprime` / `qpsi` arrays. `normal = .true.` (the `psirz` map is stored `[Z, R]` and the writer
+emits the *normal* style JOREK's `get_eqdsk_style` expects; a transposed map reads fine and
+is wrong everywhere — rung 1 exists for that).
+
+Only three things are taken from it: the LCFS contour, the exterior topology (for the affine
+mapping outside the LCFS), and the *shape* of `FF'`.
+
+### Target profile table
+
+`.csv`, `.tsv` or `.xlsx`; the extension decides the reader. One header line, optional leading
+`#` comment lines.
+
+| column | unit | used for |
+|---|---|---|
+| `psi_N` | — | the abscissa; must span 0 → 1 monotonically enough to differentiate |
+| `ne_m3` | m^-3 | density profile → `jorek_density` |
+| `Te_keV`, `Ti_keV` | keV | total temperature `T = T_e + T_i` → `jorek_temperature` |
+| `p_kPa`, `p_Pa_derived` | kPa / Pa | cross-checks only; the solver uses `p = n T` |
+| `R_cm` | cm | informational, not consumed |
+
+Above `psi_N = 1` the profiles are held (or extended with the C1 SOL tail, see `--sol-*`) as
+JOREK expects; density and temperature may **not** be left flat through the SOL, because flat
+`T` past the separatrix means a badly wrong resistivity under `eta_T_dependent = .t.`
+(rung 9 locks this: 30.0 eV held flat vs 5.17 eV measured is a 13.98× resistivity error).
+
+---
+
+## Outputs
+
+```
+out/rebuild/
+├── eqdsk_new.dat        the Grad–Shafranov solution, same 129×129 grid as the reference
+├── jorek_density        rho(psi_N)   on the n_ext abscissa JOREK uses
+├── jorek_temperature    T(psi_N)     on the same abscissa
+├── jorek_ffprime        FF'(psi_N)   on the same abscissa
+├── rebuild_report.md    every number, every check, in reading order
+└── rebuild.json         the same in machine-readable form
+```
+
+The three profile files are written in the format `read_num_profiles.f90` parses
+(`n_ext` rows, strictly increasing abscissa, `FF'` negative in the core), because a format
+error there is not a crash — it is a `STOP` ten minutes into a cluster job (rung 6).
+
+---
+
+## How the chain works (and why each link exists)
+
+**1. reference g-file → LCFS contour → the GS domain.**
+The domain is the `psi = psi_bnd` contour around the plasma, not a rectangle. On the in-house
+case 67 % of a rectangular domain's nodes fall outside the LCFS while carrying real GS
+sources, and no `(p, F)` pair can match that. Marching squares on the reference grid gives
+the polygon; `--lc` sets the target mesh size (0.03 m on the reference case).
+
+**2. target table → `p(psi_N)` → `p'(psi_N)` on the same abscissa.**
+Differentiating an interpolant, not differentiating twice through a spline of a spline.
+
+**3. solve `Delta* psi = mu0 R p' + FF'/R`** with `psi = psi_bnd` on the contour,
+under-relaxed Picard at `alpha = 0.8`, `Delta_psi` **fixed** — it is an *input* in JOREK
+(`equilibrium.f90:215-221` overwrites `delta_psi_GS` from `psi_bnd - psi_axis`; the plasma
+current is the *output*).
+
+**4. map back** — annotate the FEM field onto the original regular `(R, Z)` grid. Outside the
+LCFS the default is the free-boundary delta-psi solve (`--exterior-mode free-boundary`); `--exterior-mode affine` instead affinely rescales the reference `psi`, which preserves the topology (X point, limiter)
+bit for bit while changing only the value scale; JOREK reads the field for flux labels and
+geometry, so building a vacuum solution there is unnecessary.
+
+**5. profiles** — `rho` and `T` from the target table, `FF'` from the solve.
+
+---
+
+## Conventions that must not be guessed
+
+Each of these was wrong at least once during development, and each one is a *silent* error:
+the run looks plausible and the numbers are off by a factor of `~1e9` or `2`.
+
+**JOREK normalisation, pinned against the JOREK Wiki `normalization.pdf`,
+`models/constants.f90:17` and `diagnostics/mod_integrals3D.f90:2086,2357-2469`:**
+
+| quantity | exact relation | verified on the in-house case |
+|---|---|---|
+| `t0` [s] | `sqrt(mu0 * central_mass * AMU * n0)`, `AMU = 1.660539040e-27` | `4.47730409e-7 s`, 0.00 % vs `h5/t_norm` |
+| `P_code = ∫ S_T dV` | `(gamma - 1) * P_phys / q0`, `q0 = 1 / (mu0 * t0)` | 19.87 MW vs `h5/heat_src_tot_t` 19.98 MW (0.994) |
+| `N_code = ∫ S_rho dV` | `Ndot_phys * t0 / n0` (no `gamma`) | 3.27e22 /s vs `h5/part_src_tot_t` 3.29e22 /s (0.994) |
+| `D_SI` [m²/s] | `D_code / t0`, i.e. `D / sqrt(mu0 * rho0)` | exact |
+| `chi_SI` [m²/s] | `ZK_prof / ((gamma - 1) * rho * t0)` | exact |
+
+The `gamma - 1` is not cosmetic: the pressure equation carries `gamma * P`, and a source
+written for `T` is `(gamma - 1)` times smaller than the same source written for `p`.
+
+**model600 restart-file variable map** (`models/model600/mod_model_settings.f90:59-60`):
+
+| array index | variable | |
+|---|---|---|
+| `values[0]` | `psi` | **total** flux, not the perturbation |
+| `values[4]` | `rho` | `var_rho = 5` |
+| `values[5]` | `T` | `var_T = 6` — the **total** temperature, so `T_e = T_i = T/2` in a single-temperature run |
+
+**Temperature unit:** `T[eV] = T_jorek / (e * MU0 * n_norm)` for the *total* temperature, and
+`/ (2 * e * MU0 * n_norm)` for a single species (`particles/mod_project_particles.f90:1380`).
+
+---
+
+## Plasma current and FF'
+
+`FF'` is the one profile nobody supplies, so it is the one degree of freedom left. It is
+taken from the reference g-file **in shape** and rescaled by `k` so the resulting `Ip` lands
+where you asked:
+
+```
+k = (Ip_target - Ip_p) / Ip_f          # only the FF' half responds to k
+```
+
+iterated twice, because the `psi` map shifts slightly. **The naive `Ip_target / Ip` is wrong
+by a factor of two here** (measured split on the reference case: `p'` carries +2.42 MA,
+`FF'` carries +0.58 MA).
+
+If the required `k` is **negative**, the target pressure support cannot be carried at that
+current with a positive `FF'`, and the code says so instead of shipping a reversed field.
+Use `--current auto` to accept whatever `Ip` the target produces.
+
+---
+
+## Boundary geometry: X point and psi at the axis
+
+A fixed-boundary solve fixes all three anchors only if you tell it to:
+
+* **`--pin-axis-psi` (default on).** A constant offset is applied after the solve so that
+  `psi` at the magnetic axis equals the reference value. Only gradients and `psi_N` enter the
+  GS equation, so no flux surface moves; `psi_bnd` absorbs the difference in `Delta_psi`.
+  `--no-pin-axis-psi` restores the old behaviour (`psi_bnd` pinned, `psi_ax` floating).
+* **`--edge-snap W`.** Inside the LCFS, `psi` is blended towards the affine reference map
+  over the outermost `W` metres (smoothstep). The LCFS polygon is built by marching squares
+  and is therefore coarser than the FEM element near the saddle; without the blend the solved
+  `psi = psi_bnd` level set drifts by about half a grid cell there and the X point moves with
+  it. Measured: **9.5 mm at `W = 0`, 1.45 mm at `W = 0.10 m`**, with the bulk solution
+  unchanged (`psi` rms vs the reference `3.384e-2` either way).
+
+  This does **not** fix the axis `R`. In a fixed-boundary solve the axis has no independent
+  degree of freedom; it follows from `p(psi)`, `FF'(psi)` and the boundary. After the
+  derivative-convention fix the case lands at `R_axis = 1.34339 m` against `1.34794`
+  (−4.55 mm); the identity test (feed the reference its own `p`) closes to −1.13 mm, so the
+  residual is the target pressure being flatter than EFIT's (`p(0)/p(0.5) = 2.85` vs 4.00),
+  which costs +0.63 MA at the same boundary.
+* **`--ffprime-tilt T`** scales the `FF'` shape by `1 + T*(2 psi_N - 1)`, moving current from
+  the core to the edge. It is a *weak* lever: 2.8 mm of axis per unit `T`, at the price of
+  ~0.09 in `q0` and ~0.09 MA. `--current 3.0` is not reachable this way at all (the controller
+  reverses `FF'` and `F^2` goes negative). Documented as a shape knob, not as a default path.
+
+---
+
+## Inverse transport: which `ZK_perp` / `D_perp` keep a profile steady?
+
+The four files above describe an equilibrium; they do not say how much transport you need to
+*hold* it. `eqdsk_gs_rebuild.transport_inverse` answers that: given the target
+`rho(psi_N)`, `T(psi_N)` and the total heating power, it integrates the steady,
+flux-surface-averaged balance and writes the two JOREK profile files for `zk_perp_file` /
+`d_perp_file`, plus the matching namelist source amplitudes.
+
+```bash
+python -m eqdsk_gs_rebuild.transport_inverse \
+  --gfile <g-file> --rho <jorek_density> --temp <jorek_temperature> \
+  --power-MW 20 --part-total 3.3e22 --central-mass 1 --outdir out/inverse
+```
+
+In `model600` (`models/model600/mod_elt_matrix_fft.f90:1654-1660,2002-2025`) both
+perpendicular diffusion terms are **conservative divergences**
+`div(D_prof grad_perp rho)` and `div(ZK_prof grad_perp T)`, so Gauss's theorem is exact even
+for radially varying coefficients:
+
+```
+ZK_prof(psi) = Q_tot_code(psi) / [ V'(psi) <|grad psi|^2>(psi) |dT/dpsi| ]
+D_prof(psi)  = N_tot_code(psi) / [ V'(psi) <|grad psi|^2>(psi) |d rho/dpsi| ]
+```
+
+Useful options:
+
+* **Composite deposition** — `--heat-gauss-frac` or `--heat-gauss-ratio` (with
+  `--heat-gauss-psin`, `--heat-gauss-sig`) matches JOREK's `heatsource` (tanh) + `heatsource_gauss`
+  combination; source integrals are normalised strictly inside the LCFS (`--dep-xmax 1.0`).
+* **Ohmic heating** — `--eta-ohmic <code eta>` adds JOREK's `(gamma-1) * eta(T) * <(j/R)^2>`
+  term to the steady energy balance.
+* **Density-weighted `ZK_perp`** — `--zk-times-density` emits `zkperp.dat` for
+  `use_zkperp_times_density = .true.` (dividing by `max(rho, --zk-density-floor)`).
+* **Smoothing** — a Whittaker smoother on `log(y)`; `--smooth-lam 0` auto-selects from the
+  second-difference noise estimate, `--no-smooth` keeps raw pointwise values. Beyond
+  `--xn-valid-max` (default 0.92) the last resolved value is held out to `--xn-out-max` (default 1.8).
+
+The round trip is tested: forward-solve a constant `ZK`, invert it back, recover `2.5e-3`.
+
+---
+
+## Command-line reference
+
+### `python -m eqdsk_gs_rebuild` (equilibrium rebuild)
+
+Required: `--reference`, `--target`, `--outdir`.
+
+| option | meaning |
+|---|---|
+| `--reference PATH` | reference g-file; supplies the contour, topology and `FF'` shape |
+| `--target PATH` | target profile table (`.csv` / `.tsv` / `.xlsx`) |
+| `--outdir DIR` | where the four JOREK files and the two reports go |
+| `--lc METRES` | target mesh size (`0.03` on the reference case) |
+| `--edge-snap METRES` | blend width near the LCFS for X-point placement (`0.10` recommended) |
+| `--pin-axis-psi` / `--no-pin-axis-psi` | pin `psi_ax` (default) or `psi_bnd` |
+| `--current MA` | `auto`, a number, or the reference value; see [Plasma current](#plasma-current-and-ff) |
+| `--ffprime-mode {reference,jshape-ref,file}` | how `FF'` is obtained |
+| `--ffprime-file PATH` | `FF'(psi_N)` when `--ffprime-mode file` |
+| `--ffprime-axis-smooth F` | core smoothing of the `FF'` shape |
+| `--ffprime-tilt T` | core↔edge current tilt (weak lever, see above) |
+| `--exterior-mode {free-boundary,ip-affine,affine}` | how the region outside the LCFS is filled |
+| `--fb-lc`, `--fb-iters`, `--fb-lam`, `--wall-file`, `--strike-weight` | free-boundary exterior: P2 mesh size, coil-feedback iterations, Tikhonov regularisation, wall geometry, strike-point weighting |
+| `--f-anchor {edge,axis}` | which side `F` is anchored to |
+| `--verify-jorek` | run an independent full-wall P2 JOREK-like GS check afterwards |
+| `--alpha` | Picard relaxation factor (`0.8`) |
+| `--psi-max`, `--n-psi` | upper `psi_N` of the profile files and the sampling density in `[0,1]` |
+| `--sol-extension`, `--sol-rho-floor`, `--sol-rho-width`, `--sol-T-floor`, `--sol-T-width` | C1 SOL tail past `psi_N = 1` |
+| `--central-density` | `central_density` matching the namelist (default 0.96067 for the reference case) |
+
+### `python -m eqdsk_gs_rebuild.transport_inverse`
+
+| option | meaning |
+|---|---|
+| `--gfile`, `--rho`, `--temp`, `--outdir` | inputs and outputs |
+| `--power-MW`, `--part-total`, `--central-mass` | total heating power, particle throughput, `central_mass` in AMU |
+| `--eta-ohmic` | add Ohmic heating at the given code `eta` |
+| `--heat-gauss-frac` / `--heat-gauss-ratio`, `--heat-gauss-psin`, `--heat-gauss-sig` | Gaussian part of the deposition |
+| `--zk-times-density`, `--zk-density-floor` | emit `zkperp.dat` for `use_zkperp_times_density` |
+| `--smooth-lam`, `--no-smooth`, `--xn-valid-max`, `--xn-out-max` | smoothing and out-of-range holding |
+| `--dep-xmax` | outermost `psi_N` that receives deposition |
+
+Run either module with `--help` for the authoritative option list.
+
+---
+
+## Tests: the nine-rung ladder
+
+```bash
+python tests/run_all.py --reference <g-file>        # the full ladder
+python tests/run_all.py --reference <g-file> --quick  # skip rungs 2 and 5
+```
+
+Each rung pins one link in the chain, so a failure names the broken link instead of saying
+"the equilibrium is off":
+
+| rung | what it pins | without it |
+|---|---|---|
+| 1 | g-file read/write round trip, `psirz` is `[Z, R]`, the writer emits the *normal* style `get_eqdsk_style` demands | a transposed map, or a reader JOREK never picks, looks fine and is wrong everywhere |
+| 2 | `Delta*` converges on a manufactured solution | dropping the two `1/R` factors still yields a smooth, plausible, wrong answer |
+| 3 | the level contour that defines the domain matches a matplotlib oracle | a ring stitched across the double-null X point solves on the wrong region |
+| 4 | `dpr` / `df2` / `T = p * mu0 / rho` conventions | all four were wrong at least once; the factor is `~1e9`, not 2 |
+| 5 | a real fixed-boundary solve closes | the only rung exercising Picard, Dirichlet elimination and `q` |
+| 6 | the three profile files satisfy `read_num_profiles.f90` | JOREK `STOP`s ten minutes into a cluster job |
+| 7 | the inverted `ZK_perp`/`D_perp` close a round trip (forward-solve a constant `ZK`, invert it back: `2.5e-3`), and the written files satisfy `check_num_prof` | a lost `3/2` or a stray `rho` in the flux-surface balance is wrong by 2–7× and looks plausible |
+| 8 | end-to-end: `jorek_ffprime / eqdsk_new.df2 = 1.0`, `F(1) = F_vac`, `eqdsk_new` X-point `< 0.5 mm`, independent full-wall P2 JOREK-like GS X-point drift `< 1.5 mm` | a missing `/dpsi` in `jorek_ffprime`, or an exterior surface-current sheet, shifts X-points by tens to hundreds of mm once JOREK solves GS |
+| 9 | surface statistics close on the LCFS area (`0.3 %`) and the SOL tails are C1 at `psi_N = 1` | pixel-binned shell areas overshot the LCFS area by 49.86 % and injected 67.0 mm RMS noise into `<R>`, which then fed `J_phi` inversion |
+
+`test_encoding.py` runs inside rung 1 and is also callable alone: it fails on a BOM or on
+double-encoded comment text — neither of which breaks a run, both of which make the docs
+untrustworthy.
+
+Rungs 1, 3, 4, 5, 7, 8 and 9 need `EQDSK_REF` (or `--reference`) pointing at a readable
+g-file; rung 8 additionally needs a target table (default `examples/synthetic_target.csv`); rungs 2 and 6
+synthesise their own cases. A rung that cannot run exits with code `77` and prints `SKIP`,
+and **`SKIP` is not `PASS`**: `run_all.py` maps `77` to `SKIP` and says so in its last line.
+
+Measured on the reference g-file at `lc = 0.03`:
+
+```
+rung 1  PASS   normal=True normal_wall=True, round-trip rel 0.000e+00
+rung 2  PASS   rel L2 2.6e-09 over lc 0.20 -> 0.025
+rung 3  PASS   area rel 2.7e-15, 0/16641 cells on the wrong side
+rung 4  PASS   dpr ratio -1.00000, df2 ratio -1.000000, T_axis 0.710111
+rung 5  PASS   Ip 3.0030 vs 3.0000 MA, rms(psi_N) 5.7e-4, q within 1.4%
+rung 6  PASS   193 rows, strictly monotonic, ffprime negative in the core
+```
+
+A rung 2 note worth keeping: the observed rates are 3.9 / 6.0 / 4.3, not 2.0. That is
+super-convergence, not a better operator — the manufactured field is cubic and P1 triangles
+resolve it almost exactly, so the residual comes from higher-order terms. The assertion is
+`rate > 1.8`, which rules out a first-order mistake (the shape of a missing `1/R`), and
+deliberately does not claim the exact order.
+
+---
+
+## Validation status
+
+* Against JOREK `model600` sources: every convention in
+  [Conventions](#conventions-that-must-not-be-guessed) carries its `file:line` in the code.
+* Against a live JOREK `model600` restart file of the in-house case (manual script,
+  `tests/validate_against_real_run.py`, needs `h5py` and `JOREK_RUN_DIR`): `Norm(central_density,
+  central_mass)` reproduces `h5/t_norm`; the namelist composite source integrates to
+  19.87 MW vs 19.98 MW measured and 3.27e22 /s vs 3.29e22 /s.
+* Against the downstream JOREK run: the rebuilt package starts and runs; the profile files
+  load without `STOP`.
+
+**What is *not* claimed:** that the rebuilt equilibrium reproduces the reference field to
+some tolerance (impossible, different problem), that it is converged in mesh size beyond the
+`lc` values in the ladder, or that it has been validated on any machine other than the one
+case in [The reference case](#the-reference-case).
+
+---
+
+## Limitations and known issues
+
+* **A g-file from a free-boundary EFIT code is not a fixed-boundary solution.** The reference
+  supplies the *contour* and the *topology*; its profiles are not reused.
+* **The target table must be monotonic enough to differentiate.** Flat or non-monotonic
+  `psi_N` columns are rejected rather than silently smoothed.
+* **The `Ip` your target produces may differ from the reference.** That is the point — it is
+  reported, not rescaled. See [Plasma current](#plasma-current-and-ff) for what a negative
+  `k` means.
+* **Single temperature only.** `model600` with `with_TiTe = .false.` stores one temperature,
+  so `T_e = T_i` inside JOREK even if your table has `T_i = 1.5 T_e`; the *total* `T` is
+  what is preserved. A `T_i / T_e` split cannot be represented by this file set.
+* **The exterior of the LCFS is not a vacuum solution.** It is an affine rescaling of the
+  reference `psi` (topology preserved, values scaled). `--exterior-mode free-boundary`
+  replaces it with a real solve at a large cost in mesh and iterations.
+* **`_surface_stats` shell areas must be checked** whenever the contour changes: rung 9's
+  `0.3 %` closure is the gate, and a 49.86 % overshoot once passed unnoticed into `J_phi`.
+* Windows is the reference platform; POSIX is untested but nothing in the code is
+  platform-specific except the shell helpers.
+
+---
+
+## Repository layout
+
+```
+eqdsk_gs_rebuild/
+  const.py             physical constants and the normalisation factors
+  gfile_io.py          EQDSK reader/writer (normal-vs-wall style, BOM-safe)
+  contour.py           LCFS contour extraction (marching squares + shoelace area)
+  gs_engine.py         the Grad–Shafranov operator, conventions, `dpr`/`df2`
+  gs_fem.py            P1/P2 FEM assembly and the Dirichlet solve
+  rebuild.py           the end-to-end chain (CLI `python -m eqdsk_gs_rebuild`)
+  free_boundary.py     virtual-coil least-squares feedback for the exterior mode
+  profiles.py          `jorek_density` / `jorek_temperature` / `jorek_ffprime` writers
+  make_jorek_inputs.py assemble a complete JOREK input directory
+  transport_inverse.py inverse steady-state transport (CLI)
+tests/                 the nine-rung ladder, encoding test, manual JOREK validation
+examples/              an analytic target table -- no device data ships here
+```
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome, especially:
+
+* a **g-file** you can legally share, so the ladder can run on a second machine;
+* a machine where `--exterior-mode free-boundary` disagrees with your own GS solver;
+* a failed `check_num_prof` / `read_num_profiles.f90` parse.
+
+Please run `python tests/run_all.py` before opening a PR, and keep the `file:line` references
+when you touch a convention — those comments are the only thing preventing a silent
+re-derivation error later. See `CONTRIBUTING.md` for the short version.
+
+---
+
+## Data and redistribution
+
+* **The reference g-file is not in this repository and will not be added.** It is
+  machine-specific reconstruction data owned by the institution that produced it.
+  **No profile table derived from a specific machine ships here either.** `examples/synthetic_target.csv` is an analytic table, included only so the pipeline has a runnable example; bring your own target table in the same columns.
+* **Datasets produced by this code are not committed.** `.gitignore` carries the note
+  *"NEVER commit a solved equilibrium, it is data not code"* — outputs belong in a run
+  directory, not in git.
+* Code is MIT; see [License](#license) and the `gmsh` note under [Install](#install).
+
+---
+
+## Citation
+
+If this code contributes to a publication, cite the repository (`CITATION.cff` is
+machine-readable and GitHub renders a "Cite this repository" button):
+
+```bibtex
+@software{eqdsk_gs_rebuild,
+  title  = {eqdsk-gs-rebuild: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table},
+  author = {Liu, Yiliang},
+  year   = {2026},
+  url    = {https://github.com/liuyiliang1/eqdsk-gs-rebuild},
+  note   = {Developed in collaboration with the AI assistants Google Gemini and DeepSeek}
+}
+```
+
+---
+
+## Acknowledgements
+
+The implementation in this repository was produced in an iterative collaboration between the
+repository owner and two large-language-model assistants:
+
+* **Google Gemini** — independent re-derivations, alternative implementations, and
+  adversarial review of results (it repeatedly found real bugs by re-computing a quantity
+  a second way).
+* **DeepSeek** — code generation, the JOREK source pinning, and running the validation ladder.
+
+Both assistants wrote code that is in this repository. Neither is an author of record; the
+repository owner specified the physics targets, reviewed every decision, and takes
+responsibility for the content.
+
+Physics conventions and validation numbers lean on the **JOREK** code base
+(<https://github.com/iterorganization/JOREK>) and its Wiki, in particular `models/`,
+`communication/eqdsk2jorek.f90`, `communication/mod_export_restart.f90` and
+`diagnostics/mod_integrals3D.f90`. They are the authority whenever this README and the code
+disagree.
+
+---
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
+
+Copyright (c) 2026 Yiliang Liu

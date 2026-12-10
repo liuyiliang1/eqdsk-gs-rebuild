@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use this software in a publication, please cite it as below."
+type: software
+title: "eqdsk-gs-rebuild: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table"
+abstract: >
+  Fixed-boundary Grad-Shafranov equilibrium reconstruction driven by a reference EQDSK
+  g-file and a target profile table, producing the four input files JOREK reads at
+  startup, plus an inverse steady-state transport mode that reports the perpendicular
+  diffusivities and heating/particle source amplitudes needed to hold that equilibrium.
+  Every JOREK normalisation convention is pinned to a source file and line, and the
+  pipeline is covered by a nine-rung regression ladder that names the broken link.
+authors:
+  - family-names: "Liu"
+    given-names: "Yiliang"
+version: "0.1.0"
+date-released: "2026-12-10"
+license: MIT
+url: "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
+repository-code: "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
+keywords:
+  - tokamak
+  - equilibrium
+  - Grad-Shafranov
+  - JOREK
+  - EFIT
+  - EQDSK
+  - fusion plasma
+notes: >
+  Developed by the author in an iterative collaboration with two large-language-model
+  assistants, Google Gemini and DeepSeek, which wrote code, derived the JOREK conventions
+  from the sources and ran the validation ladder. Neither assistant is an author of record.
+references:
+  - type: software
+    title: "JOREK: a non-linear MHD code for tokamak plasmas"
+    repository-code: "https://github.com/iterorganization/JOREK"
+    notes: "Source of the physics conventions pinned by this package."

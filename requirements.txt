@@ -1,0 +1,4 @@
+numpy>=2.0
+scipy>=1.10
+gmsh>=4.11
+scikit-fem>=8.0

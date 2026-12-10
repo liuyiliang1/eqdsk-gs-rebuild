@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eqdsk-gs-rebuild"
+version = "0.1.0"
+description = "Rebuild a tokamak equilibrium from a reference EFIT g-file and a target profile table, and write the four input files JOREK reads at startup"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Liu, Yiliang" }]
+keywords = [
+  "tokamak",
+  "equilibrium",
+  "grad-shafranov",
+  "jorek",
+  "efit",
+  "eqdsk",
+  "g-file",
+  "fusion",
+  "plasma",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.10",
+  "gmsh>=4.11",
+  "scikit-fem>=8.0",
+]
+
+[project.optional-dependencies]
+h5 = ["h5py>=3.8"]
+dev = ["pytest>=7", "h5py>=3.8"]
+
+[project.scripts]
+eqdsk-gs-rebuild = "eqdsk_gs_rebuild.rebuild:main"
+eqdsk-transport-inverse = "eqdsk_gs_rebuild.transport_inverse:main"
+
+[project.urls]
+Homepage = "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
+Issues = "https://github.com/liuyiliang1/eqdsk-gs-rebuild/issues"
+Source = "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
+
+[tool.setuptools]
+packages = ["eqdsk_gs_rebuild"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
