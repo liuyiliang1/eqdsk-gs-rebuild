@@ -340,8 +340,15 @@ Useful options:
   combination; source integrals are normalised strictly inside the LCFS (`--dep-xmax 1.0`).
 * **Ohmic heating** — `--eta-ohmic <code eta>` adds JOREK's `(gamma-1) * eta(T) * <(j/R)^2>`
   term to the steady energy balance.
-* **Density-weighted `ZK_perp`** — `--zk-times-density` emits `zkperp.dat` for
-  `use_zkperp_times_density = .true.` (dividing by `max(rho, --zk-density-floor)`).
+* **Density-weighted `ZK_perp`** — on by default (`--zk-times-density`, `/ --no-zk-times-density`
+  to opt out), because that is how the production namelists run it: with
+  `use_zkperp_times_density = .true.` JOREK multiplies the namelist `ZK_perp` by the normalised
+  density, so the file holds `ZK_prof / max(rho, --zk-density-floor)` and the *physical* χ stays
+  the profile you asked for. Flip it off and the same χ needs `ZK_prof` itself.
+* **Two unit systems per coefficient** — `zkperp.dat` / `dperp.dat` are JOREK code units (what
+  `zk_perp_file` / `d_perp_file` read); `zkperp_SI.dat` / `dperp_SI.dat` are the same profiles in
+  m^2/s (`chi = ZK * gamma0/(gamma-1)`, `D = D_perp * gamma0`, `gamma0 = R0 v0 = 2.2335e6 m^2/s`
+  for a 1 m, 1 T normalisation). Compare the SI table with experiment; paste the code table into JOREK.
 * **Smoothing** — a Whittaker smoother on `log(y)`; `--smooth-lam 0` auto-selects from the
   second-difference noise estimate, `--no-smooth` keeps raw pointwise values. Beyond
   `--xn-valid-max` (default 0.92) the last resolved value is held out to `--xn-out-max` (default 1.8).
@@ -386,7 +393,7 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--power-MW`, `--part-total`, `--central-mass` | total heating power, particle throughput, `central_mass` in AMU |
 | `--eta-ohmic` | add Ohmic heating at the given code `eta` |
 | `--heat-gauss-frac` / `--heat-gauss-ratio`, `--heat-gauss-psin`, `--heat-gauss-sig` | Gaussian part of the deposition |
-| `--zk-times-density`, `--zk-density-floor` | emit `zkperp.dat` for `use_zkperp_times_density` |
+| `--zk-times-density` (default), `--zk-density-floor` | divide by `rho` for `use_zkperp_times_density = .true.` |
 | `--smooth-lam`, `--no-smooth`, `--xn-valid-max`, `--xn-out-max` | smoothing and out-of-range holding |
 | `--dep-xmax` | outermost `psi_N` that receives deposition |
 

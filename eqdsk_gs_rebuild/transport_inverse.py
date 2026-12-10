@@ -56,9 +56,20 @@ Hence in steady state (for ``use_zkperp_times_density = .false.``)::
     ZK_prof(psi) = Q_tot_code(psi) / [ V' <|grad psi|^2> |dT/dpsi| ]
     D_prof(psi)  = N_tot_code(psi) / [ V' <|grad psi|^2> |d rho/dpsi| ]
 
-If ``use_zkperp_times_density = .true.`` in JOREK, JOREK evaluates
-``ZK_prof = get_zkperp(psi_N) * max(rho, zkperp_density_floor)``, so the table
-written to ``zkperp.dat`` is ``ZK_prof / max(rho, floor)``.
+If ``use_zkperp_times_density = .true.`` in JOREK (the default from 2026-12 on),
+JOREK evaluates ``ZK_prof = get_zkperp(psi_N) * max(rho, zkperp_density_floor)``,
+so the table written to ``zkperp.dat`` is ``ZK_prof / max(rho, floor)`` and the
+effective chi_SI(psi) = ZK_file(psi) * rho(psi) * gamma0 / (gamma - 1).
+
+Two units are always written (2026-12-10 user requirement) -- the inversion
+gives ONE physical profile, and it is delivered twice:
+
+* ``zkperp.dat`` / ``dperp.dat``  -- JOREK code units, ready for the namelist
+  (``zkperp.dat`` already divided by the density when ``use_zkperp_times_density``
+  is on, so JOREK reproduces the same physical chi);
+* ``zkperp_SI.dat`` / ``dperp_SI.dat`` -- SI, m^2/s, for the physics check.
+
+One physical profile -> two tables; never hand-convert one into the other.
 
 Output files match JOREK's ``readProf`` / ``check_num_prof`` format
 (``datatypes/profiles.f90``, ``models/read_num_profiles.f90:198-255``): two
@@ -690,6 +701,12 @@ def build_output(tab, args, norm):
                                density_floor=rho_floor)
     d_si = norm.D_to_SI(dd)
 
+    # SI twins: the same physical profile in m^2/s, for the physics check only.
+    p_zk_si = write_jorek_profile(os.path.join(args.outdir, "zkperp_SI.dat"),
+                                  xn_out, chi_si, fmt="%.6e")
+    p_d_si = write_jorek_profile(os.path.join(args.outdir, "dperp_SI.dat"),
+                                 xn_out, d_si, fmt="%.6e")
+
     sel = (xn_out >= 0.0) & (xn_out <= 1.0)
     selm = (xn_out >= 0.10) & (xn_out <= 0.95)
     summary = {
@@ -740,7 +757,14 @@ def build_output(tab, args, norm):
             "SI_m2_s_at_0.95": float(np.interp(0.95, xn_out, d_si)),
             "SI_m2_s_at_edge": float(np.interp(1.0, xn_out, d_si)),
         },
-        "files": {"zkperp.dat": p_zk, "dperp.dat": p_d},
+        "jorek_namelist": {
+            "use_zkperp_times_density": times_rho,
+            "zkperp_density_floor": rho_floor,
+            "ZK_perp_file": "zkperp.dat",
+            "D_perp_file": "dperp.dat",
+        },
+        "files": {"zkperp.dat": p_zk, "dperp.dat": p_d,
+                  "zkperp_SI.dat": p_zk_si, "dperp_SI.dat": p_d_si},
     }
     return xn_out, zk, dd, summary
 
@@ -864,9 +888,14 @@ def main(argv=None):
                     help="treat --eta-ohmic as spatially constant instead of T^-3/2")
     ap.add_argument("--eta-t-min", type=float, default=1e-4,
                     help="temperature floor [code] for T^-3/2 resistivity scaling")
-    ap.add_argument("--zk-times-density", action="store_true", default=False,
-                    help="output zkperp.dat for JOREK use_zkperp_times_density = .true. "
-                         "(divides ZK_prof by max(rho, --zk-density-floor))")
+    ap.add_argument("--zk-times-density", dest="zk_times_density",
+                    action="store_true", default=True,
+                    help="write zkperp.dat for JOREK use_zkperp_times_density = .true. "
+                         "(divides ZK_prof by max(rho, --zk-density-floor)); ON by default")
+    ap.add_argument("--no-zk-times-density", dest="zk_times_density",
+                    action="store_false",
+                    help="write zkperp.dat for use_zkperp_times_density = .false. "
+                         "(raw ZK_prof, no density factor)")
     ap.add_argument("--zk-density-floor", type=float, default=1e-4)
     ap.add_argument("--central-density", type=float, default=0.96067,
                     help="JOREK namelist central_density [1e20 m^-3]")
