@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gsforge"
+name = "gsforge-jorek"
 version = "0.1.0"
 description = "GSForge: rebuild a tokamak equilibrium from a reference EFIT g-file and a target profile table, and write the four input files JOREK reads at startup"
 readme = "README.md"
@@ -49,9 +49,9 @@ gsforge = "gsforge.rebuild:main"
 gsforge-transport = "gsforge.transport_inverse:main"
 
 [project.urls]
-Homepage = "https://github.com/liuyiliang1/gsforge"
-Issues = "https://github.com/liuyiliang1/gsforge/issues"
-Source = "https://github.com/liuyiliang1/gsforge"
+Homepage = "https://github.com/liuyiliang1/gsforge-jorek"
+Issues = "https://github.com/liuyiliang1/gsforge-jorek/issues"
+Source = "https://github.com/liuyiliang1/gsforge-jorek"
 
 [tool.setuptools]
 packages = ["gsforge"]

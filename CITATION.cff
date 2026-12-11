@@ -15,8 +15,8 @@ authors:
 version: "0.1.0"
 date-released: "2026-12-10"
 license: MIT
-url: "https://github.com/liuyiliang1/gsforge"
-repository-code: "https://github.com/liuyiliang1/gsforge"
+url: "https://github.com/liuyiliang1/gsforge-jorek"
+repository-code: "https://github.com/liuyiliang1/gsforge-jorek"
 keywords:
   - tokamak
   - equilibrium

@@ -61,8 +61,8 @@ JOREK `model600` sources, with the exact file:line references kept in the code d
 Requires Python 3.10+ (NumPy 2 / SciPy / a compiled `gmsh` extension).
 
 ```bash
-git clone https://github.com/liuyiliang1/gsforge.git
-cd gsforge
+git clone https://github.com/liuyiliang1/gsforge-jorek.git
+cd gsforge-jorek
 python -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e .
@@ -549,7 +549,7 @@ machine-readable and GitHub renders a "Cite this repository" button):
   title  = {gsforge: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table},
   author = {Liu, Yiliang},
   year   = {2026},
-  url    = {https://github.com/liuyiliang1/gsforge},
+  url    = {https://github.com/liuyiliang1/gsforge-jorek},
   note   = {Developed in collaboration with the AI assistants Google Gemini and DeepSeek}
 }
 ```
