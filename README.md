@@ -374,8 +374,10 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--edge-snap METRES` | blend width near the LCFS for X-point placement (`0.10` recommended) |
 | `--pin-axis-psi` / `--no-pin-axis-psi` | pin `psi_ax` (default) or `psi_bnd` |
 | `--current MA` | `auto`, a number, or the reference value; see [Plasma current](#plasma-current-and-ff) |
-| `--ffprime-mode {reference,jshape-ref,file}` | how `FF'` is obtained |
+| `--ffprime-mode {reference,jshape-ref,jshape-target,file}` | how `FF'` is obtained (`jshape-target` inverts a `<j>(psi_N)` column taken from the target table, see below) |
 | `--ffprime-file PATH` | `FF'(psi_N)` when `--ffprime-mode file` |
+| `--jshape-file PATH` | target table carrying the current-profile column when `--ffprime-mode jshape-target` (defaults to `--target`) |
+| `--jshape-fallback {jshape-ref,sauter-bootstrap}` | what `jshape-target` falls back to when the table has no current column (default `jshape-ref`) |
 | `--ffprime-axis-smooth F` | core smoothing of the `FF'` shape |
 | `--ffprime-tilt T` | core↔edge current tilt (weak lever, see above) |
 | `--exterior-mode {free-boundary,ip-affine,affine}` | how the region outside the LCFS is filled |
@@ -386,6 +388,18 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--psi-max`, `--n-psi` | upper `psi_N` of the profile files and the sampling density in `[0,1]` |
 | `--sol-extension`, `--sol-rho-floor`, `--sol-rho-width`, `--sol-T-floor`, `--sol-T-width` | C1 SOL tail past `psi_N = 1` |
 | `--central-density` | `central_density` matching the namelist (default 0.96067 for the reference case) |
+
+`--target` accepts `.csv`, `.tsv` and `.xlsx`. The workbook reader uses only the
+standard library (no pandas, no openpyxl); a missing shared-string table or a
+non-`.xlsx` suffix falls through to the text readers.
+
+With `--ffprime-mode jshape-target` the current profile is taken from the
+target table itself: the column is matched by name (`j_tor`, `currdens`,
+`j_parallel`, `j(a/m2)`, ...), and an unnamed trailing column (the 8th column of
+the in-house workbook) is used when no name matches. If the table has no such
+column the run falls back to `jshape-ref` and records
+`solve.ffprime_mode_requested` / `solve.ffprime_mode_effective` in
+`rebuild.json`.
 
 ### `python -m gsforge.transport_inverse`
 

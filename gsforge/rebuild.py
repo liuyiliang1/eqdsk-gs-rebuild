@@ -70,6 +70,83 @@ PSI_MAX = 1.4        # fallback only
 N_SOL = 64           # fallback only
 
 
+def _is_float(txt):
+    try:
+        float(str(txt).strip())
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _read_xlsx_rows(path):
+    """Read the first worksheet of an ``.xlsx`` with no third-party dependency.
+
+    An ``.xlsx`` is a zip archive: the cell text lives in
+    ``xl/worksheets/sheet1.xml`` and the strings in ``xl/sharedStrings.xml``,
+    both plain XML.  Returns a dense list of rows of strings (missing cells
+    become ``""``), which is exactly what the CSV reader produces.
+    """
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root.iter(ns + "si"):
+                shared.append("".join(t.text or "" for t in si.iter(ns + "t")))
+        sheet = "xl/worksheets/sheet1.xml"
+        if sheet not in names:
+            cand = sorted(n for n in names if n.startswith("xl/worksheets/sheet"))
+            if not cand:
+                raise ValueError("%s: no worksheet inside the archive" % path)
+            sheet = cand[0]
+        root = ET.fromstring(zf.read(sheet))
+
+    grid = {}
+    for row in root.iter(ns + "row"):
+        idx = int(row.get("r", 0) or 0)
+        cells = {}
+        for cell in row.iter(ns + "c"):
+            ref = cell.get("r", "")
+            col = "".join(ch for ch in ref if ch.isalpha())
+            if not col:
+                continue
+            n = 0
+            for ch in col:
+                n = n * 26 + (ord(ch.upper()) - 64)
+            kind = cell.get("t")
+            v = cell.find(ns + "v")
+            if kind == "s" and v is not None:
+                val = shared[int(v.text)]
+            elif kind == "inlineStr":
+                val = "".join(t.text or "" for t in cell.iter(ns + "t"))
+            elif v is not None:
+                val = v.text or ""
+            else:
+                val = ""
+            cells[n - 1] = val
+        if cells:
+            grid[idx] = cells
+    if not grid:
+        raise ValueError("%s: the worksheet has no cells" % path)
+    rows = []
+    for idx in range(1, max(grid) + 1):
+        cells = grid.get(idx, {})
+        rows.append([cells.get(i, "") for i in range((max(cells) + 1) if cells else 0)])
+    return rows
+
+
+def _target_rows(path):
+    """``.xlsx`` or CSV target file -> list of raw comma-joined rows."""
+    if str(path).lower().endswith(".xlsx"):
+        return [",".join(r) for r in _read_xlsx_rows(path)]
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        return [ln.strip() for ln in fh if ln.strip()]
+
+
 def load_target(csv_path):
     """Target package -> (psi_N, ne[m-3], Te[keV], Ti[keV], p[Pa]).
 
@@ -77,45 +154,13 @@ def load_target(csv_path):
     with optional ``#`` metadata line) and 8-column exports
     (``psi,R(cm),ne,ne(m-3),Te(keV),Ti(keV),pressure(kPa),...``).
     """
-    with open(csv_path, "r", encoding="utf-8-sig") as fh:
-        lines = [ln.strip() for ln in fh if ln.strip() and not ln.lstrip().startswith("#")]
-    if len(lines) < 2:
-        raise ValueError("target csv %s: too few data rows" % csv_path)
-    hdr = [c.strip().lower() for c in lines[0].split(",")]
+    hdr, raw = _target_table(csv_path)
 
-    def _find_col(candidates, fallback):
-        for pat in candidates:
-            for i, h in enumerate(hdr):
-                if h == pat:
-                    return i
-        for pat in candidates:
-            for i, h in enumerate(hdr):
-                if pat in h:
-                    return i
-        return fallback
-
-    # If the first non-comment row parses as floats, there is no header row.
-    try:
-        float(hdr[0])
-        has_header = False
-    except ValueError:
-        has_header = True
-
-    data_lines = lines[1:] if has_header else lines
-    rows = []
-    for ln in data_lines:
-        parts = [x.strip() for x in ln.split(",") if x.strip() != ""]
-        if len(parts) >= 5:
-            rows.append([float(x) for x in parts])
-    raw = np.asarray(rows, dtype=float)
-    if raw.ndim != 2 or raw.shape[1] < 5:
-        raise ValueError("target csv %s: expected >=5 numeric columns" % csv_path)
-
-    if has_header:
-        c_psi = _find_col(("psi_n", "psi"), 0)
-        c_ne = _find_col(("ne_m3", "ne(m-3)", "ne_m-3"), 2)
-        c_te = _find_col(("te_kev", "te(kev)"), 3)
-        c_ti = _find_col(("ti_kev", "ti(kev)"), 4)
+    if hdr is not None:
+        c_psi = _col_of(hdr, ("psi_n", "psi"), 0)
+        c_ne = _col_of(hdr, ("ne_m3", "ne(m-3)", "ne_m-3"), 2)
+        c_te = _col_of(hdr, ("te_kev", "te(kev)"), 3)
+        c_ti = _col_of(hdr, ("ti_kev", "ti(kev)"), 4)
     else:
         c_psi, c_ne, c_te, c_ti = 0, 2, 3, 4
 
@@ -125,6 +170,102 @@ def load_target(csv_path):
     ti = raw[:, c_ti]
     p = ne * (te + ti) * 1e3 * E_CHARGE
     return psn, ne, te, ti, p
+
+
+def _target_table(path):
+    """Target package -> (header names or None, numeric rows).
+
+    Accepts the 7-column package CSV (``psi_N,R_cm,ne_m3,Te_keV,Ti_keV,...``),
+    8-column exports (``psi,R(cm),ne,ne(m-3),Te(keV),Ti(keV),pressure(kPa),...``)
+    and -- without any third-party dependency -- the ``.xlsx`` workbook those
+    CSVs were exported from.  Leading title rows are skipped and the header row
+    is located rather than assumed to be the first line.
+    """
+    lines = [ln for ln in (r.strip() for r in _target_rows(path))
+             if ln and not ln.lstrip().startswith("#")]
+    if len(lines) < 2:
+        raise ValueError("target csv %s: too few data rows" % path)
+
+    first = None
+    for i, ln in enumerate(lines):
+        parts = [p.strip() for p in ln.split(",") if p.strip()]
+        if sum(1 for p in parts if _is_float(p)) >= 3:
+            first = i
+            break
+    if first is None:
+        raise ValueError("target csv %s: no numeric rows found" % path)
+
+    hdr_row = None
+    for j in range(first - 1, -1, -1):
+        parts = [p.strip() for p in lines[j].split(",") if p.strip()]
+        if sum(1 for p in parts if not _is_float(p)) >= 3:
+            hdr_row = j
+            break
+
+    hdr = ([c.strip().lower() for c in lines[hdr_row].split(",")]
+           if hdr_row is not None else None)
+    rows = []
+    for ln in lines[first:]:
+        parts = [x.strip() for x in ln.split(",") if x.strip() != ""]
+        if len(parts) >= 5 and all(_is_float(x) for x in parts):
+            rows.append([float(x) for x in parts])
+    raw = np.asarray(rows, dtype=float)
+    if raw.ndim != 2 or raw.shape[1] < 5:
+        raise ValueError("target csv %s: expected >=5 numeric columns" % path)
+    return hdr, raw
+
+
+def _col_of(hdr, candidates, fallback, names_only=False):
+    """Column index of the first header matching one of ``candidates``."""
+    if hdr is None:
+        return fallback
+    for pat in candidates:
+        for i, h in enumerate(hdr):
+            if h == pat:
+                return i
+    if names_only:
+        return None
+    for pat in candidates:
+        if len(pat) < 3:
+            continue
+        for i, h in enumerate(hdr):
+            if pat in h:
+                return i
+    return fallback
+
+
+JSHAPE_NAMES = ("j_tor", "j_tor(a/m2)", "currdens", "j(a/m2)", "j_a_m2",
+                "j_parallel", "电流密度", "j")
+
+
+def load_target_jshape(*paths):
+    """Toroidal-current column of a target package, or ``(None, None)``.
+
+    Looks for a current-density column by name (``j_tor`` / ``currdens`` /
+    ``j(A/m2)`` / ...) and returns ``(psi_N, j)`` in the file's own unit --
+    the Excel export carries MA/m^2 in an unnamed eighth column.  Only the
+    *shape* is used downstream (the invert normalises by ``|j(0)|`` and fixes
+    the amplitude from ``Ip``), so the unit cancels.  A package without such a
+    column -- the 7-column ``examples/ehl_ti15te_ne11e19.csv``, for instance --
+    is not an error: the caller picks the fallback and records it.
+    """
+    for path in paths:
+        if not path:
+            continue
+        hdr, raw = _target_table(path)
+        if hdr is None:
+            continue
+        c_j = _col_of(hdr, JSHAPE_NAMES, None)
+        if c_j is None and raw.shape[1] > len(hdr):
+            # a workbook exported from the Excel sheet carries the current
+            # density as an UNNAMED eighth column, one past the seven names
+            c_j = len(hdr)
+        if c_j is None or c_j >= raw.shape[1]:
+            continue
+        c_psi = _col_of(hdr, ("psi_n", "psi"), 0)
+        return raw[:, c_psi], raw[:, c_j]
+    return None, None
+
 
 
 def load_ffprime_file(path, xn_tab):
@@ -509,7 +650,7 @@ def _surface_stats(R, Z, psi_grid, psi_ax, psi_bnd, n_bins, ax_r=None, ax_z=None
 
 
 def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16,
-                  axis_smooth=0.06):
+                  axis_smooth=0.06, j_shape_override=None):
     """Self-consistent FF'(psi_N) inversion preserving the reference <j>(psi_N) shape.
 
     From the flux-surface-averaged toroidal current density
@@ -517,6 +658,11 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
     we invert for FF'(psi_N) = -mu0 * (dpsi * <j> + <R> p'(psi_N)) / <1/R>
     and iterate surface averages (<R>, <1/R>), dpsi, and overall current
     amplitude against the authoritative FEM solver Ip until converged.
+
+    ``j_shape_override`` replaces the reference-derived shape with an external
+    one (``(psi_N, j)`` in any unit: only its normalised shape is used), which
+    is what ``--ffprime-mode jshape-target`` feeds from a target table's current
+    column.
     """
     R, Z = np.asarray(g["R"], dtype=float), np.asarray(g["Z"], dtype=float)
     psi_ax_ref = float(g["ssimag"])
@@ -536,7 +682,15 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
                                 psi_ax_ref, psi_bnd_ref, n_psi, ax_r=ax_r_ref,
                                 ax_z=float(g["zmaxis"]) if g.get("zmaxis") else None)
     j_ref = -R0 * pp_ref / dpsi_ref - ff_ref * I0 / (MU0 * dpsi_ref)
-    j_shape = j_ref / abs(float(j_ref[0]))
+    if j_shape_override is not None:
+        xn_j = np.asarray(j_shape_override[0], dtype=float)
+        jj = np.asarray(j_shape_override[1], dtype=float)
+        j_shape = np.interp(np.clip(xn_tab, xn_j.min(), xn_j.max()), xn_j, jj)
+        if abs(float(j_shape[0])) < 1e-12:
+            raise ValueError("j_shape_override: the current column vanishes at psi_N = 0")
+        j_shape = j_shape / abs(float(j_shape[0]))
+    else:
+        j_shape = j_ref / abs(float(j_ref[0]))
 
     guess = E.make_guess(dom, psi_bnd_ref, dpsi_ref,
                          np.clip(E.bilinear(R, Z, gref, dom.R, dom.Z), 0.0, 1.0))
@@ -649,13 +803,26 @@ def main(argv=None):
     ap.add_argument("--current", default="auto",
                     help="'auto' (keep the Ip the target produces, or reference Ip "
                          "when --ffprime-mode=jshape-ref) or a number in MA")
-    ap.add_argument("--ffprime-mode", choices=("reference", "jshape-ref", "file"),
+    ap.add_argument("--ffprime-mode",
+                    choices=("reference", "jshape-ref", "jshape-target", "file"),
                     default="reference",
                     help="how to choose the FF'(psi_N) profile: 'reference' scales "
                          "the reference g-file df2 shape; 'jshape-ref' backs out "
                          "FF' self-consistently to match the reference <j>(psi_N) "
                          "shape (keeping j_edge/j_axis ~ 7e-8) and target Ip; "
+                         "'jshape-target' does the same for a <j>(psi_N) SHAPE read "
+                         "from the target table's current column (or --jshape-file), "
+                         "falling back to --jshape-fallback when there is none; "
                          "'file' reads FF'(psi_N) from --ffprime-file")
+    ap.add_argument("--jshape-file", default=None,
+                    help="external current-shape file for --ffprime-mode "
+                         "jshape-target: same CSV/.xlsx layout as --target, read by "
+                         "its j_tor / currdens column; overrides --target's own column")
+    ap.add_argument("--jshape-fallback", choices=("jshape-ref", "sauter-bootstrap"),
+                    default="jshape-ref",
+                    help="what --ffprime-mode jshape-target does when the target "
+                         "table has no current column (default: jshape-ref, which is "
+                         "the documented behaviour; sauter-bootstrap lands in stage 2b)")
     ap.add_argument("--ffprime-file", default=None,
                     help="path to .npz (keys xn, ffp) or 2-column ASCII file for "
                          "--ffprime-mode file")
@@ -834,18 +1001,43 @@ def main(argv=None):
     # ---------------------------------------------------------------- solve
     current = None if str(args.current).lower() in ("auto", "none") else float(args.current)
     ff_mode = getattr(args, "ffprime_mode", "reference")
+    # --ffprime-mode jshape-target reproduces an EXTERNAL current shape.  When the
+    # target table has no current-density column we fall back to --jshape-fallback
+    # and record it -- never silently, never into a different physics mode.
+    j_shape_src = None
+    jshape_fell_back = False
+    if ff_mode == "jshape-target":
+        psn_j, j_tab = load_target_jshape(getattr(args, "jshape_file", None), args.target)
+        if j_tab is None:
+            fb = str(getattr(args, "jshape_fallback", "jshape-ref") or "jshape-ref")
+            if fb != "jshape-ref":
+                raise ValueError("--jshape-fallback %s is not wired yet (stage 2b); "
+                                 "use jshape-ref" % fb)
+            ff_mode = "jshape-ref"
+            jshape_fell_back = True
+            rep.setdefault("warnings", []).append(
+                "jshape-target fell back to jshape-ref: neither --jshape-file nor %s "
+                "carries a current-density column" % args.target)
+            print("[ffprime] jshape-target -> jshape-ref (no current column in %s)"
+                  % args.target)
+        else:
+            j_shape_src = (np.asarray(psn_j, dtype=float), np.asarray(j_tab, dtype=float))
+            print("[ffprime] jshape-target: current shape from %d rows, j(0) = %+.4f"
+                  % (len(psn_j), float(j_tab[0])))
+
     ax_sm_arg = getattr(args, "ffprime_axis_smooth", None)
     if ax_sm_arg is None:
-        axis_smooth = 0.06 if ff_mode in ("file", "jshape-ref") else 0.0
+        axis_smooth = (0.06 if ff_mode in ("file", "jshape-ref", "jshape-target")
+                       else 0.0)
     else:
         axis_smooth = max(0.0, float(ax_sm_arg))
     ffp_axis_raw = None
     j_now = None
-    if ff_mode == "jshape-ref":
+    if ff_mode in ("jshape-ref", "jshape-target"):
         ip_tgt = ip_ref if current is None else float(current)
         out, ffprime_use, hist, j_now = jshape_invert(
             g, dom, xn_tab, pprime, ip_tgt, alpha=args.alpha,
-            axis_smooth=axis_smooth)
+            axis_smooth=axis_smooth, j_shape_override=j_shape_src)
         k = 1.0
     elif ff_mode == "file":
         if not args.ffprime_file:
@@ -878,6 +1070,12 @@ def main(argv=None):
                         ip_ma=out["ip_ma"], ip_p_ma=out["ip_p"] / 1e6,
                         ip_f_ma=out["ip_f"] / 1e6, k_ffprime=k,
                         ffprime_mode=ff_mode, history=hist)
+    if jshape_fell_back:
+        rep["solve"]["ffprime_mode_requested"] = "jshape-target"
+        rep["solve"]["ffprime_mode_effective"] = "jshape-ref"
+    if ff_mode == "jshape-target":
+        rep["solve"]["jshape_source"] = ("--jshape-file" if getattr(args, "jshape_file", None)
+                                         else "--target")
     if j_now is not None:
         rep["solve"]["j_axis"] = float(j_now[0])
         rep["solve"]["j_edge_over_axis"] = float(abs(j_now[-1] / j_now[0])) if j_now[0] else 0.0

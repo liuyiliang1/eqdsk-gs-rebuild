@@ -359,6 +359,38 @@ def metrics_checks():
     return ok
 
 
+def target_io_checks():
+    """The zero-dependency ``.xlsx`` reader and the current-column fallback."""
+    print("[5] target I/O: .xlsx without a third-party dependency")
+    import gsforge.rebuild as RB
+
+    csv_path = os.path.join("examples", "ehl_ti15te_ne11e19.csv")
+    xlsx_path = os.path.join("tests", "data", "synth_target.xlsx")
+    if not (os.path.exists(csv_path) and os.path.exists(xlsx_path)):
+        print("      SKIP: %s or %s missing" % (csv_path, xlsx_path))
+        return True
+
+    ok = True
+    a = RB.load_target(csv_path)
+    b = RB.load_target(xlsx_path)
+    for k, name in enumerate(("psi_N", "ne", "Te", "Ti", "p")):
+        rel = float(np.max(np.abs(np.asarray(a[k]) - np.asarray(b[k]))
+                           / np.maximum(np.abs(a[k]), 1e-30)))
+        ok &= _assert("  .xlsx reproduces the CSV column %-5s (max rel %.1e)"
+                      % (name, rel), rel < 1e-9)
+
+    psn_j, j_tab = RB.load_target_jshape(xlsx_path)
+    ok &= _assert("  the 8th column is picked up as the current shape",
+                  j_tab is not None and j_tab.size == b[0].size)
+    if j_tab is not None:
+        ok &= _assert("  the shape vanishes at the LCFS and is finite at the axis",
+                      bool(abs(float(j_tab[0])) > 0.0 and abs(float(j_tab[-1])) < 1e-3))
+    none_j = RB.load_target_jshape(csv_path)
+    ok &= _assert("  a 7-column table reports no current column",
+                  none_j[1] is None)
+    return ok
+
+
 def main():
     print("=" * 82)
     print("RUNG 10 - Sauter bootstrap coefficients vs JOREK's Fortran")
@@ -372,7 +404,8 @@ def main():
     beh = behaviour_checks()
     ref = reference_checks()
     met = metrics_checks()
-    ok = bool(coef) and bool(beh) and bool(ref) and bool(met)
+    tio = target_io_checks()
+    ok = bool(coef) and bool(beh) and bool(ref) and bool(met) and bool(tio)
     print()
     print("RESULT:", "RUNG 10 PASSED" if ok else "RUNG 10 FAILED")
     return 0 if ok else 1
