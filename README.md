@@ -424,7 +424,7 @@ Each rung pins one link in the chain, so a failure names the broken link instead
 | 7 | the inverted `ZK_perp`/`D_perp` close a round trip (forward-solve a constant `ZK`, invert it back: `2.5e-3`), and the written files satisfy `check_num_prof` | a lost `3/2` or a stray `rho` in the flux-surface balance is wrong by 2–7× and looks plausible |
 | 8 | end-to-end: `jorek_ffprime / eqdsk_new.df2 = 1.0`, `F(1) = F_vac`, `eqdsk_new` X-point `< 0.5 mm`, independent full-wall P2 JOREK-like GS X-point drift `< 1.5 mm` | a missing `/dpsi` in `jorek_ffprime`, or an exterior surface-current sheet, shifts X-points by tens to hundreds of mm once JOREK solves GS |
 | 9 | surface statistics close on the LCFS area (`0.3 %`) and the SOL tails are C1 at `psi_N = 1` | pixel-binned shell areas overshot the LCFS area by 49.86 % and injected 67.0 mm RMS noise into `<R>`, which then fed `J_phi` inversion |
-| 10 | the Sauter `L31` / `L34` / `L32` / `alpha` coefficients match JOREK's own `bootstrap_current` (compiled-Fortran oracle, 30 points, agreement `< 1e-12`), and `sauter_bootstrap` reproduces a 101-surface reference table for a **synthetic circular tokamak** (`tests/data/sauter_ref_synthetic.csv`, no device data) to `1e-9`, plus an `F -> -F` sign-invariance check | a dropped `(1 - f_t)` factor or a swapped `Zeff` in one of the four sums shifts `I_bs` by tens of percent, and the equilibrium still closes and still looks smooth; a bad unit chain shifts it by a factor two while every intermediate quantity still looks plausible |
+| 10 | the Sauter `L31` / `L34` / `L32` / `alpha` coefficients match JOREK's own `bootstrap_current` (compiled-Fortran oracle, 30 points, agreement `< 1e-12`), and `sauter_bootstrap` reproduces a 101-surface reference table for a **synthetic circular tokamak** (`tests/data/sauter_ref_synthetic.csv`, no device data) to `1e-9`, plus an `F -> -F` sign-invariance check; a fourth section checks `flux_surface_metrics` and `sauter_sigma_neo` against closed-form algebra on a circular flux function | a dropped `(1 - f_t)` factor or a swapped `Zeff` in one of the four sums shifts `I_bs` by tens of percent, and the equilibrium still closes and still looks smooth; a bad unit chain shifts it by a factor two while every intermediate quantity still looks plausible |
 
 `test_encoding.py` runs inside rung 1 and is also callable alone: it fails on a BOM or on
 double-encoded comment text — neither of which breaks a run, both of which make the docs
@@ -470,6 +470,16 @@ deliberately does not claim the exact order.
   reference equilibria used for the stage-1 figure (3900 `I_bs = 1.6685 MA`, TEQ
   `1.1828 MA`, v7_excel `1.6563 MA`).  No bootstrap option is wired into `rebuild.py`:
   the module is importable, tested, and inert until stage 2 connects it.
+* `flux_surface_metrics` against the same independent prototype: on the real 3900
+  X-point equilibrium the twelve surface metrics (`dA/dpsi`, `dV/dpsi`, `B_avg`,
+  `B2_avg`, `q_calc`, `q_eq`, `f_t`, `eps`, `R0_geom`, `R_A`, `1/R_A`, `1/R^2`)
+  and `a_lcfs` agree to **2.6e-16** -- i.e. the two implementations are
+  indistinguishable in double precision.
+* The integration weights themselves are checked without any oracle: for a
+  circular flux function `psi = ((R-R0)^2 + Z^2)/a^2` nine of those metrics have
+  closed forms, and rung 10 reproduces them to `5e-5` (`dA/dpsi = pi a^2`,
+  `dV/dpsi = 2 pi^2 R0 r/|grad psi|`, `B_avg = sqrt(F^2+|grad psi|^2)/R0`, ...).
+  `sauter_sigma_neo` returns the Spitzer value to `1e-12` when `f_t = 0`.
 
 **What is *not* claimed:** that the rebuilt equilibrium reproduces the reference field to
 some tolerance (impossible, different problem), that it is converged in mesh size beyond the

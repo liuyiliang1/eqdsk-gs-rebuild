@@ -265,6 +265,78 @@ def reference_checks():
     return ok
 
 
+def metrics_checks():
+    """``flux_surface_metrics`` and ``sauter_sigma_neo`` on a closed-form case.
+
+    For the circular flux function ``psi = ((R-R0)^2 + Z^2)/a^2`` every surface
+    average has an exact closed form, so this section needs no oracle file, no
+    g-file and no device data: it verifies the *integration weights*
+    (``dl/|grad psi|`` and ``dl/Bp``) against algebra that was derived by hand.
+    """
+    print("[4] flux-surface metrics on a circular flux function (analytic)")
+    R0, A_M = 1.0, 0.4
+    R = np.linspace(R0 - A_M, R0 + A_M, 257)
+    Z = np.linspace(-A_M, A_M, 257)
+    RR, ZZ = np.meshgrid(R, Z)
+    PSI = ((RR - R0) ** 2 + ZZ ** 2) / A_M ** 2          # axis 0, LCFS 1
+    xn = np.linspace(0.0, 1.0, 21)
+    dpr = np.full(xn.size, -2.0e5)
+    out = BS.flux_surface_metrics([0.0, 0.25, 0.50, 0.75, 0.90], R, Z, PSI, 0.0, 1.0,
+                                  F_of_xn=np.full(xn.size, 3.0),
+                                  dpr_of_xn=dpr,
+                                  df2_of_xn=np.zeros(xn.size),
+                                  q_of_xn=1.0 + 2.0 * xn)
+
+    ok = True
+    worst = 0.0
+    for k, lv in enumerate(out["psi_n"]):
+        if lv == 0.0:
+            continue
+        r = A_M * np.sqrt(lv)                       # contour radius
+        gpsi = 2.0 * r / A_M ** 2                   # |grad psi| on that circle
+        invR = 1.0 / np.sqrt(R0 ** 2 - r ** 2)      # <1/R> over theta
+        # volume weight dl/Bp = (r/gpsi) R dtheta  => every average carries 1/R0
+        invR2_V = invR / R0
+        bb = 9.0 + gpsi ** 2                        # F^2 + (grad psi)^2
+        F = 3.0
+        pairs = (
+            ("dA_dpsi", out["dA_dpsi"][k], np.pi * A_M ** 2),
+            ("dV_dpsi", out["dV_dpsi"][k], 2 * np.pi * (2 * np.pi * R0 * r) / gpsi),
+            ("R_A", out["R_A"][k], R0),
+            ("invR_A", out["invR_A"][k], invR),
+            ("invR2_V", out["invR2_V"][k], invR2_V),
+            ("B2_avg", out["B2_avg"][k], bb * invR2_V),
+            ("B_avg", out["B_avg"][k], np.sqrt(bb) / R0),
+            ("q_calc", out["q_calc"][k], F * r * invR / gpsi),
+            ("eps", out["eps"][k], r / R0),
+        )
+        for name, got, ref in pairs:
+            rel = abs(float(got) / ref - 1.0)
+            worst = max(worst, rel)
+            ok &= _assert("  psi_n=%.2f %-8s = %.6e (analytic %.6e, rel %.1e)"
+                          % (lv, name, got, ref, rel), rel < 3e-3)
+    print("      worst analytic relative error = %.2e" % worst)
+    ok &= _assert("ft(psi_N=0) = 0 exactly", float(out["ft"][0]) == 0.0)
+    ok &= _assert("ft rises outwards (0 < flanks, < 1)",
+                  bool(np.all((out["ft"][1:] > 0.0) & (out["ft"][1:] < 1.0))))
+
+
+    # --- neoclassical conductivity: Spitzer value at ft -> 0, decreasing with ft
+    geom_0 = dict(q=np.array([1.0]), ft=np.array([0.0]),
+                  eps=np.array([0.3]), R0_geom=np.array([1.0]))
+    geom_f = dict(geom_0, ft=np.array([0.5]))
+    ne = np.array([1e19])
+    te = np.array([1e3])
+    sig0 = float(BS.sauter_sigma_neo(0.5, ne, te, geom_0)[0])
+    expected = 1.9012e4 * 1e3 ** 1.5 / (1.0 * (0.58 + 0.74 / 1.76) * abs(31.3 - np.log(np.sqrt(1e19) / 1e3)))
+    ok &= _assert("sigma_neo(ft=0) equals the Spitzer value to 1e-12",
+                  abs(sig0 / expected - 1.0) < 1e-12)
+    sig1 = float(BS.sauter_sigma_neo(0.5, ne, te, geom_f)[0])
+    ok &= _assert("sigma_neo decreases with the trapped fraction", sig1 < sig0)
+    ok &= _assert("sigma_neo is finite and positive", np.isfinite(sig1) and sig1 > 0)
+    return ok
+
+
 def main():
     print("=" * 82)
     print("RUNG 10 - Sauter bootstrap coefficients vs JOREK's Fortran")
@@ -277,7 +349,8 @@ def main():
 
     beh = behaviour_checks()
     ref = reference_checks()
-    ok = bool(coef) and bool(beh) and bool(ref)
+    met = metrics_checks()
+    ok = bool(coef) and bool(beh) and bool(ref) and bool(met)
     print()
     print("RESULT:", "RUNG 10 PASSED" if ok else "RUNG 10 FAILED")
     return 0 if ok else 1

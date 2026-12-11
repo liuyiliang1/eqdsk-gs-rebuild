@@ -46,12 +46,15 @@ same units as the ``j`` the GS solver produces.
 from __future__ import annotations
 
 import numpy as np
+from scipy.interpolate import PchipInterpolator, RectBivariateSpline
 
 from .const import E_CHARGE, MU0
+from .contour import contour_path
 
 __all__ = [
     "L31", "L34", "L32", "alpha_bs", "ip_sign",
     "bootstrap_current", "sauter_bootstrap", "calc_jbs",
+    "sauter_sigma_neo", "flux_surface_metrics",
 ]
 
 # Pre-factors of the two collisionality sums (models/mod_bootstrap_functions.f90).
@@ -382,4 +385,154 @@ def calc_jbs(psi_norm, profiles, R, Z=None, **kwargs):
         merged.pop(key, None)
     slots.update(merged)
     return bootstrap_current(**slots)
+
+
+def sauter_sigma_neo(psi_n, ne, Te_eV, geom, zeff=1.0):
+    r"""Sauter (1999) Eq. (18) neoclassical electrical conductivity, SI [S/m].
+
+    ``sigma_neo = sigma_Spitzer * (1 - (1 + 0.36/Z)*X + (0.59/Z)*X^2
+    - (0.23/Z)*X^3)`` with ``X = f_t / (1 + (0.55 - 0.1 f_t) sqrt(Nue)
+    + 0.45 (1 - f_t) Nue / Z^1.5)``, where ``sigma_Spitzer`` uses the
+    ``N_Z = 0.58 + 0.74/(0.76 + Z)`` correction (Eq. 18b).
+
+    Inputs follow :func:`sauter_bootstrap`: ``ne`` in m^-3, ``Te`` in eV,
+    ``geom`` with ``q``, ``ft``, ``eps`` and ``R0_geom`` in SI.
+    """
+    psi_n = np.asarray(psi_n, dtype=float)
+    ne = np.maximum(np.asarray(ne, dtype=float), 1e16)
+    Te_eV = np.maximum(np.asarray(Te_eV, dtype=float), 1e-3)
+    Z = float(zeff)
+
+    lnAe = 31.3 - np.log(np.sqrt(ne) / Te_eV)
+    NZ = 0.58 + 0.74 / (0.76 + Z)
+    sigma_sptz = 1.9012e4 * Te_eV ** 1.5 / (Z * NZ * np.abs(lnAe))
+
+    q = np.maximum(np.asarray(geom["q"], dtype=float), 0.5)
+    ft = np.asarray(geom["ft"], dtype=float)
+    R0 = np.asarray(geom["R0_geom"], dtype=float)
+    eps = np.asarray(geom["eps"], dtype=float)
+    Nue = 6.921e-18 * q * R0 * ne * Z * np.abs(lnAe) / (Te_eV ** 2 * eps ** 1.5)
+
+    X = ft / (1.0 + (0.55 - 0.1 * ft) * np.sqrt(Nue)
+              + 0.45 * (1.0 - ft) * Nue / Z ** 1.5)
+    ratio = 1.0 - (1.0 + 0.36 / Z) * X + (0.59 / Z) * X ** 2 - (0.23 / Z) * X ** 3
+    ratio = np.clip(ratio, 0.05, 1.0)
+    return sigma_sptz * ratio
+
+
+def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
+                         F_of_xn, dpr_of_xn, df2_of_xn, q_of_xn, n_lam=100,
+                         R_ax=None):
+    """Exact flux-surface averages from a gridded flux function.
+
+    Every average here is a *contour* integral with the physical weight
+    ``dl/|grad psi|`` (2D, per unit area) or ``dl/Bp = R dl/|grad psi|``
+    (3D, per unit volume), never a pixel/bin average -- binning the grid is what
+    overshoots the LCFS area by tens of percent and injects noise into <R>.
+
+    Parameters
+    ----------
+    levels : ndarray
+        Normalised flux labels to sample, ``0`` at the axis, ``1`` at the LCFS.
+    R, Z : ndarray
+        1D grid axes in m.
+    psi_grid : ndarray, shape ``(Z.size, R.size)``
+        Poloidal flux on that grid, same units as ``psi_axis``/``psi_bnd``.
+    psi_axis, psi_bnd : float
+        Flux values at the magnetic axis and the LCFS.
+    F_of_xn, dpr_of_xn, df2_of_xn, q_of_xn : ndarray
+        ``F = R*B_phi`` / ``p'`` / ``FF'`` / ``q`` sampled on
+        ``xn = linspace(0, 1, N)``; they are interpolated with a monotone cubic.
+    n_lam : int
+        Quadrature points in pitch angle for the trapped fraction.
+
+    Returns
+    -------
+    dict
+        Arrays over ``levels``: ``psi_n``, ``F``, ``q_eq``, ``q_calc``, ``ft``,
+        ``eps``, ``R0_geom``, ``B_avg``, ``B2_avg``, ``invR2_V``, ``R_A``,
+        ``invR_A``, ``dV_dpsi``, ``dA_dpsi``; plus scalars ``a_lcfs``, ``R_ax``.
+    """
+    R = np.asarray(R, dtype=float)
+    Z = np.asarray(Z, dtype=float)
+    psi = np.asarray(psi_grid, dtype=float)
+    levels = np.asarray(levels, dtype=float)
+    if psi.shape != (Z.size, R.size):
+        raise ValueError("psi_grid must be shaped (Z.size, R.size), got %r" % (psi.shape,))
+
+    dpsi = float(psi_bnd) - float(psi_axis)
+    xn_src = np.linspace(0.0, 1.0, np.asarray(F_of_xn, dtype=float).size)
+    Fs = PchipInterpolator(xn_src, np.asarray(F_of_xn, float), extrapolate=True)
+    dprs = PchipInterpolator(xn_src, np.asarray(dpr_of_xn, float), extrapolate=True)
+    df2s = PchipInterpolator(xn_src, np.asarray(df2_of_xn, float), extrapolate=True)
+    qs = PchipInterpolator(xn_src, np.asarray(q_of_xn, float), extrapolate=True)
+
+    spl = RectBivariateSpline(Z, R, psi, kx=3, ky=3, s=0)
+    lam_grid = np.linspace(0.0, 1.0, int(n_lam))[:-1]
+    dlam = 1.0 / float(int(n_lam) - 1)
+
+    names = ("F", "q_eq", "q_calc", "eps", "R0_geom", "B_avg", "B2_avg",
+             "invR2_V", "R_A", "invR_A", "dV_dpsi", "dA_dpsi")
+    out = {k: np.full(levels.size, np.nan) for k in names}
+    out["psi_n"] = levels.copy()
+    out["ft"] = np.zeros(levels.size)
+
+    lc = contour_path(R, Z, psi, float(psi_axis) + 0.999 * dpsi)
+    if R_ax is None:
+        # fall back to the grid column whose minimum is closest to the axis flux
+        R_ax = float(R[int(np.argmin(np.abs(psi - float(psi_axis)).min(axis=0)))])
+    R_ax = float(R_ax)
+    out["a_lcfs"] = float(lc[:, 0].max() - R_ax) if lc is not None else np.nan
+
+    for i, lv in enumerate(levels):
+        F_val = float(Fs(lv))
+        dpr_val = float(dprs(lv))
+        df2_val = float(df2s(lv))
+        out["F"][i] = F_val
+        out["q_eq"][i] = abs(float(qs(lv)))
+
+        poly = contour_path(R, Z, psi, float(psi_axis) + np.clip(lv, 0.005, 0.998) * dpsi)
+        if poly is None or poly.shape[0] < 6:
+            continue
+        pts = poly[:-1] if np.allclose(poly[0], poly[-1]) else poly
+        pr, pz = pts[:, 0], pts[:, 1]
+        r_mid = 0.5 * (pr + np.roll(pr, -1))
+        z_mid = 0.5 * (pz + np.roll(pz, -1))
+        dl = np.hypot(np.roll(pr, -1) - pr, np.roll(pz, -1) - pz)
+        dpsi_dR = spl(z_mid, r_mid, dx=0, dy=1, grid=False).ravel()
+        dpsi_dZ = spl(z_mid, r_mid, dx=1, dy=0, grid=False).ravel()
+        gpsi = np.maximum(np.hypot(dpsi_dR, dpsi_dZ), 1e-12)
+
+        Bp = gpsi / r_mid
+        Btot = np.hypot(F_val / r_mid, Bp)
+        h = Btot / float(Btot.max())
+
+        wV = dl / Bp                       # dl/Bp  -> per unit volume
+        wA = dl / gpsi                     # dl/|grad psi| -> per unit area
+        W_V = float(wV.sum())
+        W_A = float(wA.sum())
+
+        out["dV_dpsi"][i] = 2.0 * np.pi * W_V
+        out["dA_dpsi"][i] = W_A
+        out["B_avg"][i] = float(np.sum(Btot * wV) / W_V)
+        out["B2_avg"][i] = float(np.sum(Btot ** 2 * wV) / W_V)
+        out["invR2_V"][i] = float(np.sum(wV / r_mid ** 2) / W_V)
+        out["q_calc"][i] = abs(F_val) / (2.0 * np.pi) * float(np.sum(wV / r_mid ** 2))
+        out["R_A"][i] = float(np.sum(r_mid * wA) / W_A)
+        out["invR_A"][i] = float(np.sum(wA / r_mid) / W_A)
+
+        h2_avg = float(np.sum(h ** 2 * wV) / W_V)
+        sq = np.sqrt(np.maximum(1.0 - lam_grid[:, None] * h[None, :], 1e-15))
+        denom = (sq @ wV) / W_V
+        ft_int = float(np.sum(lam_grid * dlam / denom))
+        ft_val = min(1.0, max(0.0, 1.0 - 0.75 * h2_avg * ft_int))
+        out["ft"][i] = 0.0 if lv <= 0.0 else ft_val
+
+        rmin, rmax = float(pr.min()), float(pr.max())
+        out["R0_geom"][i] = 0.5 * (rmax + rmin)
+        out["eps"][i] = max(0.5 * (rmax - rmin) / out["R0_geom"][i], 1e-4) if lv > 0 else 1e-4
+
+    out["R_ax"] = float(R.min())
+    return out
+
 
