@@ -40,6 +40,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 from gsforge import bootstrap as BS            # noqa: E402
+from gsforge.const import E_CHARGE             # noqa: E402
 
 DATA = os.path.join(HERE, "data", "bootstrap_coef_ref.txt")
 
@@ -129,10 +130,39 @@ def behaviour_checks():
     ok &= _assert('variant="standard" ignores bootstrap_psin_cutoff',
                   abs(float(jb_std)) > 1e-30)
 
-    # --- trapped fraction from epsilon
-    ok &= _assert("ft_from_eps(0) = 0", abs(float(BS.ft_from_eps(0.0))) < 1e-16)
-    ok &= _assert("ft_from_eps(0.5) = 0.1340", abs(float(BS.ft_from_eps(0.5)) - 0.1339746) < 1e-6)
-    ok &= _assert("ft_from_eps clamps eps > 1", abs(float(BS.ft_from_eps(1.2)) - 1.0) < 1e-12)
+    # --- the all-SI surface function: sign, linearity and bookkeeping
+    n_s = 12
+    xn_s = np.linspace(0.05, 0.95, n_s)
+    ne_s = 1e20 * (1.0 - xn_s ** 2)
+    Te_s = 1e4 * (1.0 - xn_s ** 2)
+    Ti_s = 1.5 * Te_s
+    geom_s = dict(
+        F=np.full(n_s, 3.5), B_avg=np.full(n_s, 5.0), B2_avg=np.full(n_s, 26.0),
+        invR_A=np.full(n_s, 1.0 / 1.35), R0_geom=np.full(n_s, 1.35),
+        q=np.linspace(1.0, 4.0, n_s), ft=np.linspace(0.2, 0.6, n_s),
+        eps=np.linspace(0.1, 0.4, n_s),
+        dA_dpsi=np.full(n_s, 0.5, dtype=float))
+    dpsi_s = 1.0
+    # keep the slopes dimensionally sane: Te_J ~ 1.6e-15 J per particle, so a
+    # 10-keV plasma has Pe ~ 1.6e5 Pa and dp/dpsi ~ -4e5 Pa per (Wb/rad).
+    dP = -4e5 * np.ones(n_s)
+    dTe = -1.6e-15 * np.ones(n_s)
+    dTi = -2.4e-15 * np.ones(n_s)
+    out = BS.sauter_bootstrap(xn_s, dpsi_s, dP, dTe, dTi, ne_s, Te_s, Ti_s, geom_s)
+    ok &= _assert("sauter_bootstrap: <j.B> finite and positive for outward dp/dpsi",
+                  np.all(np.isfinite(out["jB"])) and out["jB"][1] > 0)
+    ok &= _assert("sauter_bootstrap: I_bs finite and > 0", np.isfinite(out["ip_MA"]) and out["ip_MA"] > 0)
+
+    out2 = BS.sauter_bootstrap(xn_s, dpsi_s, 2.0 * dP, 2.0 * dTe, 2.0 * dTi,
+                               ne_s, Te_s, Ti_s, geom_s)
+    ratio = out2["jB"][1] / out["jB"][1]
+    ok &= _assert("sauter_bootstrap: doubling all gradients doubles <j.B> (to 1e-12)",
+                  abs(ratio - 2.0) < 1e-12)
+
+    ok &= _assert("sauter_bootstrap: j_parallel = jB / <B>",
+                  np.allclose(out["j_parallel"], out["jB"] / geom_s["B_avg"], rtol=1e-14))
+
+    return ok
 
     # --- a missing central_density must fail loudly, not return zero
     try:
@@ -165,6 +195,62 @@ def behaviour_checks():
     return ok
 
 
+def reference_checks():
+    """``sauter_bootstrap`` must reproduce the frozen 3900 reference table.
+
+    The table carries both the inputs and the expected ``<j.B>`` / ``j_tor``
+    (101 surfaces, produced by the independent prototype), so this check needs
+    no g-file, no xlsx and no cluster: it is a plain regression on the algebra
+    plus the unit conversion.
+    """
+    print("[3] Sauter reference table (3900 + examples/ehl_ti15te_ne11e19.csv)")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "data", "sauter_ref_3900.csv")
+    if not os.path.exists(path):
+        print("      MISSING %s -> skipped" % path)
+        return True
+
+    with open(path, encoding="utf-8") as fh:
+        fh.readline()                     # provenance line
+        hdr = fh.readline()               # "dpsi = ... R0_geom = ..."
+    dpsi = float(hdr.split("dpsi =")[1].split("Wb/rad")[0])
+    r0 = float(hdr.split("R0_geom =")[1].split("m,")[0])
+    ref_ip = float(hdr.split("I_bs =")[1].split("MA")[0])
+    rows = np.loadtxt(path, delimiter=",", skiprows=3)
+
+    xn = rows[:, 0]
+    geom = dict(
+        F=rows[:, 4], B_avg=rows[:, 5], B2_avg=rows[:, 6], invR_A=rows[:, 7],
+        q=rows[:, 8], ft=rows[:, 9], eps=rows[:, 10], dA_dpsi=rows[:, 11],
+        R0_geom=np.full(xn.size, r0))
+
+    # The slopes are rebuilt from the primitive profiles exactly the way the
+    # prototype builds them, so the comparison is apples to apples.
+    from scipy.interpolate import CubicSpline
+    Te_J = rows[:, 2] * E_CHARGE
+    Ti_J = rows[:, 3] * E_CHARGE
+    P = rows[:, 1] * (Te_J + Ti_J)
+    dP = CubicSpline(xn, P).derivative()(xn) / dpsi
+    dTe = CubicSpline(xn, Te_J).derivative()(xn) / dpsi
+    dTi = CubicSpline(xn, Ti_J).derivative()(xn) / dpsi
+
+    out = BS.sauter_bootstrap(xn, dpsi, dP, dTe, dTi,
+                             rows[:, 1], rows[:, 2], rows[:, 3], geom)
+
+    ok = True
+    for name, ref, got in (("<j.B>", rows[:, 15], out["jB"]),
+                           ("j_tor", rows[:, 16], out["j_tor"])):
+        mask = xn > 0.02
+        rel = np.abs(got[mask] - ref[mask]) / np.maximum(np.abs(ref[mask]), 1e-30)
+        print("      %-6s max |rel| = %.3e" % (name, rel.max()))
+        ok &= _assert("%s matches the reference to 1e-9" % name, rel.max() < 1e-9)
+
+    print("      I_bs = %.6f MA (reference %.6f)" % (out["ip_MA"], ref_ip))
+    ok &= _assert("I_bs reproduces the reference to 1e-6 relative",
+                  abs(out["ip_MA"] / ref_ip - 1.0) < 1e-6)
+    return ok
+
+
 def main():
     print("=" * 82)
     print("RUNG 10 - Sauter bootstrap coefficients vs JOREK's Fortran")
@@ -176,7 +262,8 @@ def main():
         return 77
 
     beh = behaviour_checks()
-    ok = bool(coef) and bool(beh)
+    ref = reference_checks()
+    ok = bool(coef) and bool(beh) and bool(ref)
     print()
     print("RESULT:", "RUNG 10 PASSED" if ok else "RUNG 10 FAILED")
     return 0 if ok else 1

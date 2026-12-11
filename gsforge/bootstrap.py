@@ -4,7 +4,8 @@
 Source of truth
 ---------------
 ``models/mod_bootstrap_functions.f90``, subroutine ``bootstrap_current`` -- the
-main formula from Sauter, PoP 9 (1999) 3085 with the errata.  The coefficient
+main formula from Sauter, Angioni & Lin-Liu, Phys. Plasmas 6 (1999) 2834, with
+the erratum Phys. Plasmas 9 (2002) 514.  The coefficient
 block (``L31`` / ``L34`` / ``L32`` / ``alpha``) is reproduced term by term below,
 so a transcription error shows up as a number that differs from the Fortran
 rather than as a plausible-looking profile.
@@ -93,12 +94,6 @@ def alpha_bs(ft, nui):
             + 0.315 * nui ** 2 * ft ** 6) / (1.0 + 0.15 * nui ** 2 * ft ** 6)
 
 
-def ft_from_eps(eps):
-    """Geometric trapped fraction ``1 - sqrt(1 - eps^2)``, floored at 0."""
-    eps = np.asarray(eps, dtype=float)
-    return 1.0 - np.sqrt(np.maximum(1.0 - eps ** 2, 0.0))
-
-
 def ip_sign(psi_bnd, psi_axis):
     """``+1`` when ``psi`` increases outwards (the usual JOREK convention)."""
     return 1.0 if (psi_bnd - psi_axis) >= 0.0 else -1.0
@@ -107,7 +102,7 @@ def ip_sign(psi_bnd, psi_axis):
 def bootstrap_current(R, Z, psi_norm, ps0_x, ps0_y, rho0, rho_x, rho_y,
                       Ti0, Ti0_x, Ti0_y, Te0, Te0_x, Te0_y, q, ft, B_average,
                       F0, R_axis, minRad, psi_axis, psi_bnd, central_density,
-                      *, F_local=None, eps_local=None, xpoint=False,
+                      *, Z_axis=0.0, F_local=None, eps_local=None, xpoint=False,
                       R_xpoint=None, Z_xpoint=None, xcase=None,
                       bootstrap_psin_cutoff=np.inf, variant="standard",
                       zeff=1.0):
@@ -202,7 +197,7 @@ def bootstrap_current(R, Z, psi_norm, ps0_x, ps0_y, rho0, rho_x, rho_y,
                 continue
             if xcase in ("lower", "LOWER_XPOINT") and k == 1:
                 continue
-            dxa = np.hypot(R_xpoint[k] - R_axis, Z_xpoint[k])
+            dxa = np.hypot(R_xpoint[k] - R_axis, Z_xpoint[k] - Z_axis)
             dist = np.hypot(np.asarray(R, float) - R_xpoint[k], np.asarray(Z, float) - Z_xpoint[k])
             Jb = Jb * (0.5 - 0.5 * np.tanh(-(dist - 0.05 * dxa) / 0.01))
     if variant == "jorek" and np.isfinite(bootstrap_psin_cutoff):
@@ -211,136 +206,108 @@ def bootstrap_current(R, Z, psi_norm, ps0_x, ps0_y, rho0, rho_x, rho_y,
     return Jb
 
 
-def surface_bootstrap_current(xn, geo, *, q, pprime_SI, ne, Te_eV, Ti_eV,
-                              dpsi_SI, R0, B0, central_density,
-                              minRad_SI=None, F_of_xn=None,
-                              variant="standard", zeff=1.0, psin_cutoff=0.95):
-    """Bootstrap current on a set of flux surfaces, in SI units.
+def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
+                     ne, Te_eV, Ti_eV, geom, zeff=1.0):
+    """Sauter (1999) bootstrap current on flux surfaces, **all SI**.
 
-    .. warning::
-       **DRAFT — not reconciled.**  The current *shape* is right, but on the
-       reference case this bridge returns ``I_bs = 0.876 MA`` (29 % of ``Ip``)
-       where the independent prototype in ``_scratch/bs_proto`` — which uses
-       ``<j.B>/<B^2>`` and ``dA/dpsi`` from its own geometry — returns
-       ``1.668 MA`` (56 %), a factor 1.9 apart.  The normalisation chain
-       (``B_average`` units in :func:`bootstrap_current`) is the open suspect.
-       Nothing in ``rebuild.py`` calls this yet; stage 2 must reconcile it
-       before it is wired into the FF' inversion.
-
-    This is the bridge between the GS side (all SI: metres, Wb/rad, tesla) and
-    ``bootstrap_current`` (JOREK code units).  Everything is averaged over a
-    flux surface, which is the same level of approximation ``jshape_invert``
-    works at: ``<R>`` and ``<|grad psi|^2>`` come from ``flux_geometry``, the
-    local inverse aspect ratio from the enclosed area, and ``q`` from the
-    caller's equilibrium.  The surface average of ``j`` is approximated by
-    evaluating the pointwise Sauter formula on the averaged geometry, an
-    O(eps^2) approximation that is documented rather than hidden.
+    The algebra is the standard Sauter et al. 1999 form (plus the 2002 erratum),
+    and the four coefficients come from this module's own port -- ``L31``,
+    ``L32``, ``L34``, ``alpha_bs`` -- which rung 10 pins against JOREK's
+    compiled Fortran to 4e-16.  Unlike :func:`bootstrap_current`, nothing here
+    passes through a code unit: lengths are metres, fields tesla, flux Wb/rad.
 
     Parameters
     ----------
-    xn : ndarray
-        Normalised flux label of each surface, ``0`` at the axis.
-    geo : dict
-        ``transport_inverse.flux_geometry`` output: ``Vp``, ``ang2``, ``R2avg``,
-        ``V``, evaluated on the same ``xn``.
-    q : ndarray
-        Safety factor on ``xn`` (from the g-file or a solved equilibrium).
-    pprime_SI : ndarray
-        ``dp/dpsi`` in Pa per (Wb/rad), on ``xn``.
-    ne, Te_eV, Ti_eV : ndarray
-        Density [m^-3] and the two species temperatures [eV] on ``xn``.
-    dpsi_SI : float
-        ``psi_bnd - psi_axis`` in Wb/rad; only its sign and magnitude matter.
-    R0, B0 : float
-        Reference major radius [m] and field [T] used for the normalisation.
-    central_density : float
-        JOREK ``central_density`` in the 1e20-m^-3 convention (e.g. 0.96067).
-    minRad_SI : float, optional
-        Minor radius [m] for ``variant="jorek"``.
-    F_of_xn : ndarray, optional
-        Local ``F = R*B_phi`` [T*m] on ``xn``; defaults to ``R0*B0`` (axis value).
+    psi_n : ndarray
+        Normalised flux label, ``0`` at the axis.
+    dP_dpsi, dTe_dpsi, dTi_dpsi : ndarray
+        Derivatives of total pressure [Pa], electron and ion pressure
+        [J m^-3] with respect to psi [Wb/rad].  They point outward when psi_bnd
+        > psi_axis.
+    ne : ndarray
+        Electron density [m^-3].
+    Te_eV, Ti_eV : ndarray
+        Electron and ion temperature [eV].
+    geom : dict
+        Flux-surface quantities on ``psi_n``, all SI:
+
+        ``F``       ``R*B_phi`` [T m]
+        ``B_avg``   ``<B>``, surface average [T]
+        ``B2_avg``  ``<B^2>`` [T^2]
+        ``invR_A``  ``<1/R>``, area average [1/m]
+        ``R0_geom`` major radius [m]
+        ``q``       safety factor [-]
+        ``ft``      trapped fraction [-]
+        ``eps``     local inverse aspect ratio [-]
+        ``dA_dpsi`` poloidal cross-section area derivative [m^2 per (Wb/rad)]
+    zeff : float
+        Effective charge.  JOREK hard-codes ``1`` in the Sauter fit.
 
     Returns
     -------
-    dict with
-        ``j``          surface-averaged ``j_phi`` [A/m^2]
-        ``j_code``     the same in JOREK code units
-        ``ip_MA``      integral of ``j`` over the poloidal cross-section [MA]
-        ``eps``, ``rho_c``, ``ft``, ``bue``   the inputs actually used
+    dict
+        ``jB``      ``<j_bs . B>`` [A T m^-2]
+        ``j_tor``   toroidal current density [A m^-2]
+        ``ip_MA``   integral of ``j_tor`` over the cross-section [MA]
+        ``L31``, ``L32``, ``L34``, ``alpha``  coefficients
+        ``Nue``, ``Nui``  collisionalities
+        ``ft``, ``eps``   inputs echoed back
     """
-    xn = np.asarray(xn, dtype=float)
-    n_norm = central_density * 1e20 if central_density < 1e17 else central_density
-    R_axis = 1.0 / R0          # the axis radius in code units is 1 by construction
-    dpsi_c = dpsi_SI / (B0 * R0 ** 2)
+    psi_n = np.asarray(psi_n, dtype=float)
+    ne = np.maximum(np.asarray(ne, dtype=float), 1e16)
+    Te_eV = np.maximum(np.asarray(Te_eV, dtype=float), 1e-3)
+    Ti_eV = np.maximum(np.asarray(Ti_eV, dtype=float), 1e-3)
+    Te_J = Te_eV * E_CHARGE
+    Ti_J = Ti_eV * E_CHARGE
 
-    R_c = np.sqrt(np.asarray(geo["R2avg"], dtype=float)) / R0
-    ang2_c = np.asarray(geo["ang2"], dtype=float) / (B0 * R0) ** 2
+    Pe = ne * Te_J
+    Pi = ne * Ti_J
+    P = Pe + Pi
+    Rpe = Pe / P
 
-    rho_c = np.asarray(ne, dtype=float) / n_norm
-    Ti_c = np.asarray(Ti_eV, dtype=float) * E_CHARGE * MU0 * n_norm
-    Te_c = np.asarray(Te_eV, dtype=float) * E_CHARGE * MU0 * n_norm
+    dP_dpsi = np.asarray(dP_dpsi, dtype=float)
+    dTe_dpsi = np.asarray(dTe_dpsi, dtype=float)
+    dTi_dpsi = np.asarray(dTi_dpsi, dtype=float)
 
-    # every derivative is taken on the normalised label, then divided by the
-    # flux span in code units -- d/dpsi_code = (1/dpsi_c) d/dpsi_N
-    d_psi = 1.0 / abs(dpsi_c) * np.sign(dpsi_c)
-    dT_i = np.gradient(Ti_c, xn) * d_psi
-    dT_e = np.gradient(Te_c, xn) * d_psi
-    d_rho = np.gradient(rho_c, xn) * d_psi
+    q = np.maximum(np.asarray(geom["q"], dtype=float), 0.5)
+    ft = np.asarray(geom["ft"], dtype=float)
+    F = np.abs(np.asarray(geom["F"], dtype=float))
+    R0 = np.asarray(geom["R0_geom"], dtype=float)
+    eps = np.asarray(geom["eps"], dtype=float)
+    B_avg = np.asarray(geom["B_avg"], dtype=float)
+    B2_avg = np.asarray(geom["B2_avg"], dtype=float)
+    invR_A = np.asarray(geom["invR_A"], dtype=float)
+    dA_dpsi = np.asarray(geom["dA_dpsi"], dtype=float)
 
-    p_c = rho_c * (Ti_c + Te_c)
-    dP_dpsi = np.gradient(p_c, xn) * d_psi
-    pprime_c = np.asarray(pprime_SI, dtype=float) * MU0 * (B0 * R0 ** 2) * np.sign(dpsi_c)
+    Z = float(zeff)
+    lnAe = 31.3 - np.log(np.sqrt(ne) / Te_eV)
+    lnAi = 30.0 - np.log((Z ** 3) * np.sqrt(ne) / (Ti_eV ** 1.5))
 
-    # local inverse aspect ratio from the enclosed area
-    area = np.asarray(geo["V"], dtype=float) / (2.0 * np.pi * np.sqrt(geo["R2avg"]))
-    r_surf = np.sqrt(np.maximum(area, 0.0) / np.pi)
-    eps = r_surf / R0
+    Nue = 6.921e-18 * q * R0 * ne * Z * np.abs(lnAe) / ((Te_eV ** 2) * eps ** 1.5)
+    Nui = 4.900e-18 * q * R0 * ne * (Z ** 4) * np.abs(lnAi) / ((Ti_eV ** 2) * eps ** 1.5)
 
-    F_c = (np.asarray(F_of_xn, dtype=float) / (R0 * B0)) if F_of_xn is not None \
-        else np.full_like(xn, 1.0)
-    B_avg_c = np.sqrt((F_c / R_c) ** 2 + ang2_c / R_c ** 2)
+    l31 = L31(ft, Nue, Z)
+    l34 = L34(ft, Nue, Z)
+    l32 = L32(ft, Nue, Z)
+    alpha = alpha_bs(ft, Nui)
 
-    ft = ft_from_eps(eps) if variant != "jorek" else ft_from_eps(
-        np.full_like(xn, float(minRad_SI or 0.0) / R0))
-
-    # ``bootstrap_current`` converts *spatial* gradients to d/dpsi by dividing
-    # by |grad psi|^2, so the arguments have to be the spatial gradients that
-    # reproduce the d/dpsi we already have: with grad psi along R only,
-    # dT/dR = (dT/dpsi) * |grad psi|.  Getting this backwards double-divides by
-    # |grad psi|^2 and inflates the edge by a factor of ten.
-    gpsi = np.sqrt(ang2_c)
-    j_code = bootstrap_current(
-        R=R_c, Z=np.zeros_like(xn), psi_norm=xn,
-        ps0_x=gpsi, ps0_y=np.zeros_like(xn),
-        rho0=rho_c, rho_x=d_rho * gpsi, rho_y=np.zeros_like(xn),
-        Ti0=Ti_c, Ti0_x=dT_i * gpsi, Ti0_y=np.zeros_like(xn),
-        Te0=Te_c, Te0_x=dT_e * gpsi, Te0_y=np.zeros_like(xn),
-        q=np.asarray(q, dtype=float), ft=ft, B_average=B_avg_c,
-        F0=float(F_c[0]), R_axis=R_axis,
-        minRad=(float(minRad_SI) / R0) if minRad_SI else r_surf.max() / R0,
-        psi_axis=0.0, psi_bnd=dpsi_SI, central_density=central_density,
-        variant=variant, zeff=zeff, eps_local=eps,
+    jB = -F * Pe * (
+        l31 * (dP_dpsi / Pe)
+        + l32 * (dTe_dpsi / Te_J)
+        + l34 * alpha * ((1.0 - Rpe) / Rpe) * (dTi_dpsi / Ti_J)
     )
-    j_code = np.asarray(j_code, dtype=float)
-    j_SI = j_code * B0 / (MU0 * R0)
+    jB[0] = 0.0
 
-    # Everything above psi_N ~ 0.95 is unusable as a *flux surface*: the
-    # separatrix contour runs into the X point, q from a g-file diverges, and
-    # the surface-averaged geometry (V', <|grad psi|^2>) stops being smooth.
-    # The Sauter formula then reads that as a huge pressure gradient and returns
-    # tens of MA/m^2.  Taper it out smoothly; JOREK does the same thing harder
-    # with its bootstrap_psin_cutoff.
-    if psin_cutoff is not None and psin_cutoff < 1.0:
-        j_SI = j_SI * (0.5 - 0.5 * np.tanh((xn - float(psin_cutoff)) / 0.01))
+    # <j_bs.B> -> j_phi: for an axisymmetric field, j_phi = F/(<B^2> <1/R>) ...
+    # the Sauter paper expresses it as <j.B>/<B^2> times F and the 1/R weight.
+    j_tor = (F * invR_A / B2_avg) * jB
 
-    # Ip = int j dA = dpsi * int j * V'/(2 pi <R>) dpsi_N   (psi = Wb/rad)
-    weight = np.asarray(geo["Vp"], dtype=float) / (2.0 * np.pi * np.sqrt(geo["R2avg"]))
-    ip = float(abs(dpsi_SI) * np.trapezoid(j_SI * weight, xn))
+    dpsi_abs = abs(float(dpsi_phys))
+    ip_MA = float(np.trapezoid(j_tor * dA_dpsi * dpsi_abs, psi_n)) / 1e6
 
-    return dict(j=j_SI, j_code=j_code, ip_MA=ip / 1e6, eps=eps, rho_c=rho_c,
-                ft=ft, bue=B_avg_c, R=R_c, dpsi_c=dpsi_c, pprime_c=pprime_c,
-                dP_dpsi=dP_dpsi, jdotB=j_SI * (B0 * B_avg_c))
-
+    return dict(jB=jB, j_tor=j_tor, ip_MA=ip_MA, L31=l31, L32=l32, L34=l34,
+                alpha=alpha, Nue=Nue, Nui=Nui, ft=ft, eps=eps,
+                j_parallel=jB / B_avg)
 
 def calc_jbs(psi_norm, profiles, R, Z=None, **kwargs):
     """``bootstrap_current`` with dict-valued profiles.
