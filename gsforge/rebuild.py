@@ -1369,16 +1369,22 @@ def main(argv=None):
         # whole FF' profile by target/measured: at high beta_p ip_f is negative
         # and a blanket rescale pushes Ip the wrong way.
         ip_tgt_ma = float(current) if current is not None else float(out["ip_ma"])
-        for _pass in (1, 2):
+        # Only the modes that go through jshape_invert may be corrected here.
+        # For --ffprime-mode reference/file the user's FF' is authoritative, and
+        # re-entering jshape_invert would silently overwrite it.
+        bias = 0.0
+        for _pass in ((1, 2) if ff_mode in ("sauter-bootstrap", "jshape-ref",
+                                           "jshape-target") else ()):
             ip_fb = float(fb_res["ip_ma"])
             di = ip_tgt_ma - ip_fb
             if abs(di) <= 5e-3 * abs(ip_tgt_ma):
                 break
+            bias += di
             print("[ip] free-boundary correction %d: %.4f -> %.4f MA "
                   "(bias %+.4f MA on the ohmic part)"
-                  % (_pass, ip_fb, ip_tgt_ma, di))
+                  % (_pass, ip_fb, ip_tgt_ma, bias))
             out, ffprime_use, hist, j_now = jshape_invert(
-                g, dom, xn_tab, pprime, ip_tgt_ma + di, alpha=args.alpha,
+                g, dom, xn_tab, pprime, ip_tgt_ma + bias, alpha=args.alpha,
                 axis_smooth=axis_smooth, j_shape_override=j_shape_src,
                 bootstrap_ctx=bs_ctx)
             psi = out["psi"]
@@ -1388,6 +1394,12 @@ def main(argv=None):
             ip_out = out["ip"]
             ip_p_out = out["ip_p"]
             ip_f_out = out["ip_f"]
+            # keep the recorded summary in step with the corrected solve
+            rep.setdefault("solve", {})["history"] = hist
+            if out.get("bootstrap") is not None:
+                rep["solve"]["bootstrap"] = out["bootstrap"]
+            rep.setdefault("profiles", {})["ffprime_used_axis"] = float(ffprime_use[0])
+            rep["profiles"]["ffprime_used_edge"] = float(ffprime_use[-1])
             fb_res = FB.solve_free_boundary(
                 g, poly, xn_tab, pprime, ffprime_use,
                 lc=float(getattr(args, "fb_lc", 0.06)),
