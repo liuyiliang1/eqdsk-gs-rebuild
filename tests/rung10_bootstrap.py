@@ -324,17 +324,23 @@ def metrics_checks():
                   abs(float(out["R_ax"]) - R0) < 1e-9)
     ok &= _assert("a_lcfs = R_out - R_ax", abs(float(out["a_lcfs"]) - A_M) < 3e-3)
     ok &= _assert("the dict carries a 'q' key for direct chaining", "q" in out)
+    ok &= _assert("q is finite on every level (axis included)",
+                  bool(np.all(np.isfinite(out["q"]))))
 
-    k = 3
-    geo = {kk: (float(vv[k]) if np.ndim(vv) else vv) for kk, vv in out.items()}
-    jb = BS.sauter_bootstrap(float(out["psi_n"][k]), 1.0, -2.0e5, -2.0e3, -2.0e3,
-                             1.0e19, 800.0, 800.0, geo)
-    ok &= _assert("sauter_bootstrap takes the metrics dict directly",
-                  bool(all(np.isfinite(float(np.ravel(v)[0]))
-                           for v in (jb["jB"], jb["j_tor"], jb["ip_MA"]))))
-    sn = float(BS.sauter_sigma_neo(float(out["psi_n"][k]), 1.0e19, 800.0, geo, 1.5))
-    ok &= _assert("sauter_sigma_neo takes the metrics dict directly",
-                  bool(np.isfinite(sn) and sn > 0.0))
+    # chain every level, the axis included: the Picard loop in stage 2 walks the
+    # whole profile, and psi_N = 0 is exactly where an eps -> 0 or an unfilled
+    # level would poison it.
+    for k in range(out["psi_n"].size):
+        lv = float(out["psi_n"][k])
+        geo = {kk: (float(vv[k]) if np.ndim(vv) else vv) for kk, vv in out.items()}
+        jb = BS.sauter_bootstrap(lv, 1.0, -2.0e5, -2.0e3, -2.0e3,
+                                 1.0e19, 800.0, 800.0, geo)
+        ok &= _assert("  psi_n=%.2f bootstrap takes the dict as-is" % lv,
+                      bool(all(np.isfinite(float(np.ravel(v)[0]))
+                               for v in (jb["jB"], jb["j_tor"], jb["ip_MA"]))))
+        sn = float(np.ravel(BS.sauter_sigma_neo(lv, 1.0e19, 800.0, geo, 1.5))[0])
+        ok &= _assert("  psi_n=%.2f sigma_neo takes the dict as-is" % lv,
+                      bool(np.isfinite(sn) and sn > 0.0))
 
 
     # --- neoclassical conductivity: Spitzer value at ft -> 0, decreasing with ft

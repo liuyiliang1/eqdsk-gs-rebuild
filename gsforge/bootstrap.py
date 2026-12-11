@@ -288,7 +288,10 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
     # at the end; that belongs to the source term, not to this diagnostic.
     F = np.atleast_1d(np.asarray(geom["F"], dtype=float))
     R0 = np.atleast_1d(np.asarray(geom["R0_geom"], dtype=float))
-    eps = np.atleast_1d(np.asarray(geom["eps"], dtype=float))
+    # eps enters Nue/Nui as eps**1.5 in a denominator: the analytic axis limit
+    # (eps -> 0) would turn the collisionality into inf and then NaN in the
+    # L31/L32/L34 sums, so clamp it exactly as the metrics helper does.
+    eps = np.maximum(np.atleast_1d(np.asarray(geom["eps"], dtype=float)), 1e-4)
     B_avg = np.atleast_1d(np.asarray(geom["B_avg"], dtype=float))
     B2_avg = np.atleast_1d(np.asarray(geom["B2_avg"], dtype=float))
     invR_A = np.atleast_1d(np.asarray(geom["invR_A"], dtype=float))
@@ -410,7 +413,7 @@ def sauter_sigma_neo(psi_n, ne, Te_eV, geom, zeff=1.0):
     q = np.maximum(np.asarray(geom["q"], dtype=float), 0.5)
     ft = np.asarray(geom["ft"], dtype=float)
     R0 = np.asarray(geom["R0_geom"], dtype=float)
-    eps = np.asarray(geom["eps"], dtype=float)
+    eps = np.maximum(np.asarray(geom["eps"], dtype=float), 1e-4)
     Nue = 6.921e-18 * q * R0 * ne * Z * np.abs(lnAe) / (Te_eV ** 2 * eps ** 1.5)
 
     X = ft / (1.0 + (0.55 - 0.1 * ft) * np.sqrt(Nue)
@@ -542,7 +545,6 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
         out["eps"][i] = max(0.5 * (rmax - rmin) / out["R0_geom"][i], 1e-4) if lv > 0 else 1e-4
 
     out["R_ax"] = float(R_ax)
-    out["q"] = out["q_calc"].copy()
 
     # a level whose contour failed to close leaves NaN behind; fill it from its
     # neighbours by linear interpolation, so a Picard loop never sees a poisoned
@@ -552,6 +554,10 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
         good = np.isfinite(v)
         if good.sum() >= 2 and not good.all():
             out[k] = np.interp(out["psi_n"], out["psi_n"][good], v[good])
+
+    # ``q`` is the key the two consumers read: alias it AFTER the fill, otherwise
+    # the axis level (which never gets a contour) would keep a NaN there.
+    out["q"] = out["q_calc"].copy()
     return out
 
 
