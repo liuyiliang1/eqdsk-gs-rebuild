@@ -464,6 +464,12 @@ deliberately does not claim the exact order.
   19.87 MW vs 19.98 MW measured and 3.27e22 /s vs 3.29e22 /s.
 * Against the downstream JOREK run: the rebuilt package starts and runs; the profile files
   load without `STOP`.
+* Against an independent implementation of the same Sauter formulas (a separate prototype
+  that builds its geometry by contour integration rather than field-line stepping):
+  `sauter_bootstrap` agrees on `⟨j_bs·B⟩`, `j_tor` and `I_bs` to `2e-14` on the three
+  reference equilibria used for the stage-1 figure (3900 `I_bs = 1.6685 MA`, TEQ
+  `1.1828 MA`, v7_excel `1.6563 MA`).  No bootstrap option is wired into `rebuild.py`:
+  the module is importable, tested, and inert until stage 2 connects it.
 
 **What is *not* claimed:** that the rebuilt equilibrium reproduces the reference field to
 some tolerance (impossible, different problem), that it is converged in mesh size beyond the
