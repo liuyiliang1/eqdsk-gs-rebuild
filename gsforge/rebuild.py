@@ -1361,6 +1361,44 @@ def main(argv=None):
             wall_poly=wall_poly_opt,
             strike_weight=float(getattr(args, "strike_weight", 15.0)),
         )
+        # Rev 3 Q2 at the EQUILIBRIUM level: the Picard loop closes on its own
+        # <j_phi> integral, but the free-boundary Ip lands ~1.2% off because the
+        # PF coil solve reshapes psi_bnd (and the p'/FF' split recomputes).  Fix
+        # it ADDITIVELY on the ohmic component: moving ip_tgt only moves `need`,
+        # hence c_oh*j_oh -- j_bs and j_PS are untouched.  Never rescale the
+        # whole FF' profile by target/measured: at high beta_p ip_f is negative
+        # and a blanket rescale pushes Ip the wrong way.
+        ip_tgt_ma = float(current) if current is not None else float(out["ip_ma"])
+        for _pass in (1, 2):
+            ip_fb = float(fb_res["ip_ma"])
+            di = ip_tgt_ma - ip_fb
+            if abs(di) <= 5e-3 * abs(ip_tgt_ma):
+                break
+            print("[ip] free-boundary correction %d: %.4f -> %.4f MA "
+                  "(bias %+.4f MA on the ohmic part)"
+                  % (_pass, ip_fb, ip_tgt_ma, di))
+            out, ffprime_use, hist, j_now = jshape_invert(
+                g, dom, xn_tab, pprime, ip_tgt_ma + di, alpha=args.alpha,
+                axis_smooth=axis_smooth, j_shape_override=j_shape_src,
+                bootstrap_ctx=bs_ctx)
+            psi = out["psi"]
+            psi_ax_new = out["psi_ax"]
+            psi_bnd_new = out["psi_bnd"]
+            dpsi_out = out["dpsi"]
+            ip_out = out["ip"]
+            ip_p_out = out["ip_p"]
+            ip_f_out = out["ip_f"]
+            fb_res = FB.solve_free_boundary(
+                g, poly, xn_tab, pprime, ffprime_use,
+                lc=float(getattr(args, "fb_lc", 0.06)),
+                n_outer=int(getattr(args, "fb_iters", 20)),
+                lam=float(getattr(args, "fb_lam", 1e-5)),
+                wall_poly=wall_poly_opt,
+                strike_weight=float(getattr(args, "strike_weight", 15.0)),
+            )
+            rep.setdefault("solve", {})["ip_correction"] = {
+                "passes": _pass, "start_ma": ip_fb, "bias_ma": di,
+                "final_ma": float(fb_res["ip_ma"])}
         psi_grid = fb_res["psi_grid"]
         psi_ax_new = fb_res["psi_ax"]
         psi_bnd_new = fb_res["psi_bnd"]
