@@ -718,25 +718,32 @@ def bootstrap_jshape(xn_tab, grid, psi_ax, psi_bnd, R, Z, F_of_xn, pprime, dpsi,
         # instead of ~1.07 for the same total current).
         sigma = BSD.sauter_sigma_neo(xn, np.asarray(ne_si, dtype=float),
                                      te_fit, geo, zeff=float(zeff))
-        j_oh = np.asarray(sigma, dtype=float) * geom["F"] * geo["invR2_V"]
+        # sigma * F * <1/R^2>_V is a PARALLEL current <j.B>, not the toroidal
+        # <j_phi>.  The exact identity is
+        #     <j_phi> = k * <j.B> + j_PS,   k = F <1/R>_A / <B^2>_V
+        # so the projection factor k has to be applied here (it falls ~26% from
+        # axis to edge on a diverted surface, i.e. it is not a constant absorbed
+        # by c_oh: leaving it out over-fills the edge and under-feeds the axis).
+        k_proj = (geom["F"] * geo["invR_A"] / geo["B2_avg"]).astype(float)
+        j_oh = (np.asarray(sigma, dtype=float) * geom["F"]
+                * geo["invR2_V"]) * k_proj
         peak_oh = float(np.max(np.abs(j_oh)))
         if peak_oh > 0.0:
             j_oh = j_oh / peak_oh
     i_oh = ip_of(j_oh)
 
-    # Pfirsch-Schlueter net toroidal current -- DIAGNOSTIC ONLY.  It is a real
-    # pressure-driven current and the *equilibrium* will contain it automatically
-    # once FF' is inverted from <j_phi>; adding it to the target <j_phi> here
-    # double-counts it (measured: q0 1.1503 -> 1.2458 and Delta_psi 0.798 ->
-    # 0.777 when it was added).  Its size is reported so the number is on the
-    # record: +0.0873 MA on this equilibrium (the independent volume integral of
-    # the same expression gives +0.1059 MA).
+    # Pfirsch-Schlueter term of the SAME identity.  <j_phi> = k<j.B> + j_PS, so
+    # a target toroidal current that omits j_PS asks the equilibrium for a
+    # parallel current that is short by j_PS/k.  It is +0.1059 MA here, i.e.
+    # 3.5% of the plasma current -- large enough to move q0, so it belongs in
+    # the target (the earlier "double counting" verdict was confounded: j_oh
+    # was missing k_proj at the time, and the two errors partially cancelled).
     j_ps = ((geom["F"] ** 2) * geo["invR_A"] / geo["B2_avg"] - geo["R_A"]) * d_p
     i_ps = ip_of(j_ps)
 
-    need = float(ip_target_ma) * 1e6 - i_bs
+    need = float(ip_target_ma) * 1e6 - i_bs - i_ps
     c_oh = need / i_oh if abs(i_oh) > 1e-30 else 0.0
-    j_tot = j_bs + c_oh * j_oh
+    j_tot = j_ps + j_bs + c_oh * j_oh
 
     # True midplane toroidal current on the HFS / LFS crossings of each surface,
     # from the same identity the inversion uses:
