@@ -327,6 +327,16 @@ def metrics_checks():
     ok &= _assert("q is finite on every level (axis included)",
                   bool(np.all(np.isfinite(out["q"]))))
 
+    # --- the midplane crossings R_in / R_out (used for the HFS/LFS j profile)
+    ok &= _assert("R_in(psi_N=0) = R_out(psi_N=0) = R_ax",
+                  abs(float(out["R_in"][0]) - R0) < 1e-9
+                  and abs(float(out["R_out"][0]) - R0) < 1e-9)
+    rin = np.asarray(out["R_in"], dtype=float)
+    rout = np.asarray(out["R_out"], dtype=float)
+    ok &= _assert("R_in <= R_ax <= R_out on every level",
+                  bool(np.all(rin <= R0 + 1e-9) and np.all(rout >= R0 - 1e-9)) and
+                  bool(np.all(np.isfinite(rin)) and np.all(np.isfinite(rout))))
+
     # chain every level, the axis included: the Picard loop in stage 2 walks the
     # whole profile, and psi_N = 0 is exactly where an eps -> 0 or an unfilled
     # level would poison it.
@@ -356,6 +366,22 @@ def metrics_checks():
     sig1 = float(BS.sauter_sigma_neo(0.5, ne, te, geom_f)[0])
     ok &= _assert("sigma_neo decreases with the trapped fraction", sig1 < sig0)
     ok &= _assert("sigma_neo is finite and positive", np.isfinite(sig1) and sig1 > 0)
+
+    # --- Sauter (1999) Eq. (18) exact values in the nu_e* -> 0 limit (Z = 1):
+    #     sigma_neo/sigma_Spitzer = 1 - 1.36 f_t + 0.59 f_t^2 - 0.23 f_t^3.
+    #     ne at the floor and Tc large makes nu_e* tiny, so X -> f_t and the
+    #     ratio must hit these closed-form numbers: this is the absolute-
+    #     calibration reference the stage-2 q0 argument depends on.
+    nu_lim = dict(q=np.array([1.0]), eps=np.array([0.3]), R0_geom=np.array([1.3]))
+    ne_l = np.array([1.0e16])
+    te_l = np.array([1.0e5])
+    spitz = float(BS.sauter_sigma_neo(0.5, ne_l, te_l,
+                                      dict(nu_lim, ft=np.array([0.0])))[0])
+    for ft_v, ref in ((0.5, 0.43875), (0.8, 0.17184)):
+        s_ft = float(BS.sauter_sigma_neo(0.5, ne_l, te_l,
+                                         dict(nu_lim, ft=np.array([ft_v])))[0])
+        ok &= _assert("sigma_neo/sigma_Spitzer = %.5f at f_t = %.1f (nu*->0)"
+                      % (ref, ft_v), abs(s_ft / spitz - ref) < 1e-4)
     return ok
 
 

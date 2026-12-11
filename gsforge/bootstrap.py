@@ -480,7 +480,7 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
     dlam = 1.0 / float(int(n_lam) - 1)
 
     names = ("F", "q_eq", "q_calc", "eps", "R0_geom", "B_avg", "B2_avg",
-             "invR2_V", "R_A", "invR_A", "dV_dpsi", "dA_dpsi")
+             "invR2_V", "R_A", "invR_A", "dV_dpsi", "dA_dpsi", "R_in", "R_out")
     out = {k: np.full(levels.size, np.nan) for k in names}
     out["psi_n"] = levels.copy()
     out["ft"] = np.zeros(levels.size)
@@ -507,6 +507,8 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
             out["B_avg"][i] = abs(F_val) / R_ax
             out["B2_avg"][i] = (F_val / R_ax) ** 2
             out["eps"][i] = 0.0
+            out["R_in"][i] = R_ax
+            out["R_out"][i] = R_ax
             continue
 
         poly = contour_path(R, Z, psi, float(psi_axis) + np.clip(lv, 0.005, 0.998) * dpsi)
@@ -547,6 +549,8 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
         out["ft"][i] = 0.0 if lv <= 0.0 else ft_val
 
         rmin, rmax = float(pr.min()), float(pr.max())
+        out["R_in"][i] = rmin
+        out["R_out"][i] = rmax
         out["R0_geom"][i] = 0.5 * (rmax + rmin)
         out["eps"][i] = max(0.5 * (rmax - rmin) / out["R0_geom"][i], 1e-4) if lv > 0 else 1e-4
 

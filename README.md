@@ -367,20 +367,32 @@ This branch builds `<j>(psi_N) = j_bs + c_oh * j_oh` on **every** Picard pass:
   iterate's flux surfaces (`gsforge.bootstrap.flux_surface_metrics` supplies
   `<B>`, `<B^2>`, `<1/R>`, `q`, `ft`, `eps`, `dA/dpsi`).  Its coefficients
   `L31/L32/L34/alpha` are pinned against JOREK's compiled Fortran in rung 10.
-* `j_oh` carries the rest of the plasma current.  With a constant loop voltage
-  and Spitzer resistivity its *shape* is `T_e^{3/2}`; only its amplitude `c_oh`
-  is free, and `c_oh` follows from requiring the total to carry the requested
-  `Ip`.  `--ohmic-model flat` spreads it evenly instead.
+* `j_oh` carries the rest of the plasma current.  A constant loop voltage drives
+  it through the **neoclassical** conductivity, `j_oh ∝ sigma_neo F <1/R^2>_V`
+  (`gsforge.bootstrap.sauter_sigma_neo`, Sauter 1999 Eq. 18); the trapped
+  fraction peaks near mid-radius, so `sigma_neo` there is only ~0.3-0.45 of
+  Spitzer and the ohmic current concentrates towards the axis.  Using the bare
+  `T_e^{3/2}` shape instead spreads it too wide and leaves the axis under-fed:
+  measured on the EHL new-grid equilibrium, `q0` came out 1.34 instead of 1.07
+  for the same total current.  Only the amplitude `c_oh` is free, and it follows
+  from requiring the total to carry the requested `Ip`.  `--ohmic-model flat`
+  spreads it evenly instead (diagnostic only).
 * `--tite-mode` decides which temperatures drive the fits: the table's own
-  `T_e`/`T_i` (`table`, the default) or `T = (T_e + T_i)/2` (`equal`, which is
+  `T_e`/`T_i` (`table`) or `T = (T_e + T_i)/2` (`equal`, the default, which is
   what a single-temperature JOREK run can represent).
 
-The report gains a `bootstrap` block (`I_bs_MA`, `I_oh_MA`, `f_bs`, `c_oh`,
-`j_bs_peak_MA_m2`, `j_bs_peak_psi_n`, `j_in_min_core_MA_m2` and a per-pass
-`f_bs_history`).  Two unit conventions matter: temperature *gradients* enter
-`sauter_bootstrap` in **joules** per (Wb/rad), and `pprime` stays in the
-engine's per-`psi_N` convention (`gs_engine.assemble_load` divides by `dpsi`
-itself).
+The report gains a `bootstrap` block (`I_bs_MA`, `I_oh_MA`, `I_ps_MA`, `f_bs`,
+`c_oh`, `j_bs_peak_MA_m2`, `j_bs_peak_psi_n`, `j_axis_MA_m2`,
+`j_mid_in_MA_m2`, `j_mid_out_MA_m2`, and a per-pass `f_bs_history`).  The
+midplane values are the true HFS/LFS crossings `R_in`/`R_out` fed into
+`j(R) = -R p' + (<j> + <R> p')/(<1/R> R)`; at the axis this collapses to `<j>`
+exactly (rung 10 pins that).  `I_ps_MA` is the Pfirsch-Schlueter net current --
+**diagnostic only**: the equilibrium already contains it once `FF'` is inverted
+from `<j_phi>`, so adding it to the target double-counts it (measured: `q0`
+1.1503 -> 1.2458 when it was added).  Two unit conventions matter: temperature
+*gradients* enter `sauter_bootstrap` in **joules** per (Wb/rad), and `pprime`
+stays in the engine's per-`psi_N` convention (`gs_engine.assemble_load` divides
+by `dpsi` itself).
 
 ## Command-line reference
 
@@ -403,7 +415,7 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--jshape-fallback {jshape-ref,sauter-bootstrap}` | what `jshape-target` falls back to when the table has no current column (default `jshape-ref`) |
 | `--bs-scale F` | multiply the Sauter bootstrap current (default `1.0`; a debug lever, not a physics knob) |
 | `--zeff F` | effective charge for the Sauter fits (default `1.0`, matching JOREK's hard-coded `ZZ = 1`) |
-| `--ohmic-model {spitzer,flat}` | shape of the ohmic part: `T_e^{3/2}` from a constant loop voltage (default) or evenly spread |
+| `--ohmic-model {spitzer,flat}` | shape of the ohmic part: neoclassical (`sigma_neo F <1/R^2>`, default) or evenly spread (diagnostic only) |
 | `--tite-mode {table,equal}` | temperatures driving the Sauter fits: the table's own `T_e`/`T_i` (default) or the single-fluid `T = (T_e+T_i)/2`, which is what `with_TiTe = .false.` can represent |
 | `--bs-psin-cutoff F` | taper the bootstrap current to zero beyond this `psi_N` (`1.0` = no cut, the default; JOREK's own `0.95` would cut a pedestal-top bump) |
 | `--ffprime-axis-smooth F` | core smoothing of the `FF'` shape |

@@ -653,7 +653,7 @@ def _surface_stats(R, Z, psi_grid, psi_ax, psi_bnd, n_bins, ax_r=None, ax_z=None
 def bootstrap_jshape(xn_tab, grid, psi_ax, psi_bnd, R, Z, F_of_xn, pprime, dpsi,
                      ne_si, te_eV, ti_eV, ip_target_ma, zeff=1.0, bs_scale=1.0,
                      ohmic_model="spitzer", tite_mode="equal", variant="standard",
-                     psin_cutoff=1.0):
+                     psin_cutoff=1.0, R_ax=None):
     """``<j>(psi_N)`` of the current iterate: Sauter ``j_bs`` plus ohmic ``j_oh``.
 
     In steady state the loop voltage is constant on a flux surface and
@@ -671,7 +671,7 @@ def bootstrap_jshape(xn_tab, grid, psi_ax, psi_bnd, R, Z, F_of_xn, pprime, dpsi,
     xn = np.asarray(xn_tab, dtype=float)
     dpsi = float(dpsi)
     geo = BSD.flux_surface_metrics(xn, R, Z, grid, float(psi_ax), float(psi_bnd),
-                                   F_of_xn, q_of_xn=None)
+                                   F_of_xn, q_of_xn=None, R_ax=R_ax)
 
     te = np.asarray(te_eV, dtype=float)
     ti = np.asarray(ti_eV, dtype=float)
@@ -709,26 +709,64 @@ def bootstrap_jshape(xn_tab, grid, psi_ax, psi_bnd, R, Z, F_of_xn, pprime, dpsi,
     if str(ohmic_model) == "flat":
         j_oh = np.ones_like(xn)
     else:                                                     # "spitzer"
-        t_ax = max(float(te_fit[0]), 1.0)
-        j_oh = np.maximum(te_fit, 0.0) / t_ax
-        j_oh = j_oh ** 1.5
+        # The same loop voltage drives j_oh proportional to the NEOCLASSICAL
+        # conductivity x F x <1/R^2>_V (Sauter 1999 Eq. 18), not to the bare
+        # T_e^{3/2}.  Across a diverted edge the trapped fraction peaks near
+        # mid-radius, so sigma_neo falls to ~0.3-0.45 of Spitzer there and the
+        # ohmic current has to pile up closer to the axis; the bare T_e^{3/2}
+        # shape spreads it too wide and leaves the axis under-fed (q0 ~1.34
+        # instead of ~1.07 for the same total current).
+        sigma = BSD.sauter_sigma_neo(xn, np.asarray(ne_si, dtype=float),
+                                     te_fit, geo, zeff=float(zeff))
+        j_oh = np.asarray(sigma, dtype=float) * geom["F"] * geo["invR2_V"]
+        peak_oh = float(np.max(np.abs(j_oh)))
+        if peak_oh > 0.0:
+            j_oh = j_oh / peak_oh
     i_oh = ip_of(j_oh)
+
+    # Pfirsch-Schlueter net toroidal current -- DIAGNOSTIC ONLY.  It is a real
+    # pressure-driven current and the *equilibrium* will contain it automatically
+    # once FF' is inverted from <j_phi>; adding it to the target <j_phi> here
+    # double-counts it (measured: q0 1.1503 -> 1.2458 and Delta_psi 0.798 ->
+    # 0.777 when it was added).  Its size is reported so the number is on the
+    # record: +0.0873 MA on this equilibrium (the independent volume integral of
+    # the same expression gives +0.1059 MA).
+    j_ps = ((geom["F"] ** 2) * geo["invR_A"] / geo["B2_avg"] - geo["R_A"]) * d_p
+    i_ps = ip_of(j_ps)
 
     need = float(ip_target_ma) * 1e6 - i_bs
     c_oh = need / i_oh if abs(i_oh) > 1e-30 else 0.0
     j_tot = j_bs + c_oh * j_oh
 
+    # True midplane toroidal current on the HFS / LFS crossings of each surface,
+    # from the same identity the inversion uses:
+    #   <j> = -<R> p' - FF' <1/R> / mu0  =>  j(R) = -R p' + (<j>+<R>p')/(<1/R> R)
+    # At the axis this collapses to <j> exactly.  The old ``j_in_min_core`` was
+    # the minimum of <j> over the first 60% of psi_N -- not the midplane.
+    invR_A = np.asarray(geo["invR_A"], dtype=float)
+    R_A = np.asarray(geo["R_A"], dtype=float)
+    r_in = np.asarray(geo["R_in"], dtype=float)
+    r_out = np.asarray(geo["R_out"], dtype=float)
+    inv_safe = np.where(np.abs(invR_A) > 1e-30, invR_A, np.nan)
+    j_mid_in = -r_in * d_p + (j_tot + R_A * d_p) / (inv_safe * r_in)
+    j_mid_out = -r_out * d_p + (j_tot + R_A * d_p) / (inv_safe * r_out)
+
     peak = int(np.argmax(np.abs(j_bs)))
     info = dict(
         I_bs_MA=float(i_bs / 1e6), I_oh_MA=float(c_oh * i_oh / 1e6),
+        I_ps_MA=float(i_ps / 1e6),
         f_bs=float(i_bs / (float(ip_target_ma) * 1e6)) if ip_target_ma else 0.0,
         c_oh=float(c_oh), zeff=float(zeff), bs_scale=float(bs_scale),
         bs_variant=str(variant), ohmic_model=str(ohmic_model),
         tite_mode=str(tite_mode),
         j_bs_peak_MA_m2=float(np.abs(j_bs).max() / 1e6),
         j_bs_peak_psi_n=float(xn[peak]),
-        j_in_min_core_MA_m2=float((j_bs + c_oh * j_oh)[: max(3, int(0.6 * xn.size))].min() / 1e6),
-        j_out_peak_MA_m2=float(j_tot[int(0.6 * xn.size):].max() / 1e6),
+        j_axis_MA_m2=float(j_tot[0] / 1e6),
+        j_mid_in_MA_m2=float(np.nanmax(j_mid_in) / 1e6),
+        j_mid_out_MA_m2=float(np.nanmax(j_mid_out) / 1e6),
+        j_mid_in_min_MA_m2=float(np.nanmin(j_mid_in) / 1e6),
+        j_bulk_min_core_MA_m2=float(j_tot[: max(3, int(0.6 * xn.size))].min() / 1e6),
+        j_bulk_max_edge_MA_m2=float(j_tot[int(0.6 * xn.size):].max() / 1e6),
     )
     return j_tot, info
 
@@ -844,7 +882,7 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
                 zeff=bootstrap_ctx["zeff"], bs_scale=bootstrap_ctx["bs_scale"],
                 ohmic_model=bootstrap_ctx["ohmic_model"],
                 tite_mode=bootstrap_ctx["tite_mode"],
-                psin_cutoff=bootstrap_ctx["psin_cutoff"])
+                psin_cutoff=bootstrap_ctx["psin_cutoff"], R_ax=ax_r_cur)
             peak = abs(float(j_new[0]))
             if peak < 1e-12:
                 peak = float(np.max(np.abs(j_new)))
@@ -1082,14 +1120,27 @@ def main(argv=None):
                             ip_ma=ip_ref, q0=float(np.asarray(g["q"])[0]))
 
     # ---------------------------------------------------------------- domain
+    # Level 1.0 can be degenerate on an eqdsk whose LCFS lands exactly on a grid
+    # node (the march finds no interior crossing and returns None).  Fall back a
+    # few thousandths of psi_N and record which level actually built the domain.
     poly = CT.contour_path(R, Z, gref, 1.0)
+    dom_level = 1.0
+    if poly is None:
+        for lc_try in (0.999, 0.998, 0.995, 0.99):
+            poly = CT.contour_path(R, Z, gref, lc_try)
+            if poly is not None:
+                dom_level = float(lc_try)
+                break
+    if poly is None:
+        raise SystemExit("cannot trace the LCFS contour of %s at psi_N = 1.0 "
+                         "(nor at 0.999/0.998/0.995/0.99)" % args.reference)
     if np.allclose(poly[0], poly[-1]):
         poly = poly[:-1]
     dom = E.LCFSDomain(poly, lc=args.lc)
     rep["domain"] = dict(vertices=int(poly.shape[0]), nodes=int(dom.n),
                          triangles=int(dom.mesh.t.shape[1]),
                          area_m2=dom.area, lc=args.lc,
-                         h=dom.h)
+                         h=dom.h, psi_n_level=float(dom_level))
 
     # ---------------------------------------------------------------- profiles
     # The solver abscissa is 0..1 (the LCFS); n_psi is the reference g-file's
