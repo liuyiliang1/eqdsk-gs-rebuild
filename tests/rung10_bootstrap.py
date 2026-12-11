@@ -162,7 +162,17 @@ def behaviour_checks():
     ok &= _assert("sauter_bootstrap: j_parallel = jB / <B>",
                   np.allclose(out["j_parallel"], out["jB"] / geom_s["B_avg"], rtol=1e-14))
 
-    return ok
+    # --- reversing the toroidal field must flip <j.B> but leave j_tor alone
+    geom_neg = dict(geom_s)
+    geom_neg["F"] = -np.asarray(geom_s["F"], dtype=float)
+    out_neg = BS.sauter_bootstrap(xn_s, dpsi_s, dP, dTe, dTi, ne_s, Te_s, Ti_s, geom_neg)
+    mask = xn_s > 0.02
+    rel_jb = np.abs(out_neg["jB"][mask] + out["jB"][mask]) / np.maximum(np.abs(out["jB"][mask]), 1e-30)
+    rel_jt = np.abs(out_neg["j_tor"][mask] - out["j_tor"][mask]) / np.maximum(np.abs(out["j_tor"][mask]), 1e-30)
+    ok &= _assert("sauter_bootstrap: F -> -F flips <j.B> (to 1e-14)", rel_jb.max() < 1e-14)
+    ok &= _assert("sauter_bootstrap: F -> -F leaves j_tor invariant (to 1e-14)", rel_jt.max() < 1e-14)
+    ok &= _assert("sauter_bootstrap: F -> -F leaves I_bs invariant (to 1e-14)",
+                  abs(out_neg["ip_MA"] / out["ip_MA"] - 1.0) < 1e-14)
 
     # --- a missing central_density must fail loudly, not return zero
     try:
@@ -196,27 +206,31 @@ def behaviour_checks():
 
 
 def reference_checks():
-    """``sauter_bootstrap`` must reproduce the frozen 3900 reference table.
+    """``sauter_bootstrap`` must reproduce the frozen synthetic reference table.
 
     The table carries both the inputs and the expected ``<j.B>`` / ``j_tor``
-    (101 surfaces, produced by the independent prototype), so this check needs
-    no g-file, no xlsx and no cluster: it is a plain regression on the algebra
-    plus the unit conversion.
+    (101 surfaces, produced by the independent prototype *on a closed-form
+    circular tokamak*), so this check needs no g-file, no xlsx, no cluster and
+    ships no device data: it is a plain regression on the algebra plus the unit
+    conversion, across two independent implementations.
     """
-    print("[3] Sauter reference table (3900 + examples/ehl_ti15te_ne11e19.csv)")
+    print("[3] Sauter reference table (synthetic circular tokamak)")
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "data", "sauter_ref_3900.csv")
+                        "data", "sauter_ref_synthetic.csv")
     if not os.path.exists(path):
         print("      MISSING %s -> skipped" % path)
         return True
 
     with open(path, encoding="utf-8") as fh:
-        fh.readline()                     # provenance line
-        hdr = fh.readline()               # "dpsi = ... R0_geom = ..."
+        raw = fh.read().splitlines()
+    # The header is whichever comment line carries the run parameters, so the
+    # table may explain itself in as many ``#`` lines as it likes.
+    hdr = next(line for line in raw if "dpsi =" in line)
     dpsi = float(hdr.split("dpsi =")[1].split("Wb/rad")[0])
     r0 = float(hdr.split("R0_geom =")[1].split("m,")[0])
     ref_ip = float(hdr.split("I_bs =")[1].split("MA")[0])
-    rows = np.loadtxt(path, delimiter=",", skiprows=3)
+    col_idx = next(i for i, line in enumerate(raw) if line.startswith("psi_n,"))
+    rows = np.loadtxt(path, delimiter=",", comments="#", skiprows=col_idx + 1)
 
     xn = rows[:, 0]
     geom = dict(

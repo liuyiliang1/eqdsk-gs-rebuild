@@ -5,7 +5,7 @@ Source of truth
 ---------------
 ``models/mod_bootstrap_functions.f90``, subroutine ``bootstrap_current`` -- the
 main formula from Sauter, Angioni & Lin-Liu, Phys. Plasmas 6 (1999) 2834, with
-the erratum Phys. Plasmas 9 (2002) 514.  The coefficient
+the erratum Phys. Plasmas 9 (2002) 5140.  The coefficient
 block (``L31`` / ``L34`` / ``L32`` / ``alpha``) is reproduced term by term below,
 so a transcription error shows up as a number that differs from the Fortran
 rather than as a plausible-looking profile.
@@ -29,12 +29,19 @@ Two variants, and the difference is deliberate:
 
 Units
 -----
-Inputs are JOREK code units, exactly as the Fortran takes them: ``rho``
-normalised by ``n_norm`` (axis = 1 by construction), ``T`` in code units (a
-single-temperature model600 run passes ``T/2`` to each species), ``psi`` and
-its ``(R, Z)`` gradients in code units, ``B`` normalised by the axis field.
-The returned ``Jb`` is in code units of toroidal current density -- the same
-units as the ``j`` the GS solver produces.
+Two functions live here and they deliberately use *different* unit systems.
+
+``bootstrap_current`` (the port) takes JOREK code units exactly as the Fortran
+does: ``rho`` normalised by ``n_norm`` (axis = 1 by construction), ``T`` in
+code units (a single-temperature model600 run passes ``T/2`` to each species),
+``psi`` and its ``(R, Z)`` gradients in code units, ``B`` normalised by the axis
+field.  The returned ``Jb`` is in code units of toroidal current density -- the
+same units as the ``j`` the GS solver produces.
+
+``sauter_bootstrap`` (the diagnostic used by this package) is pure SI:
+``psi`` in Wb/rad, ``R``/``Z`` in m, ``ne`` in m^-3, ``Te``/``Ti`` in eV,
+``F`` in T.m, ``dA/dpsi`` in m^2/(Wb/rad), gradients per Wb/rad.  It returns
+``<j.B>`` in A.T/m^2 and ``I_bs`` in MA.
 """
 from __future__ import annotations
 
@@ -43,8 +50,8 @@ import numpy as np
 from .const import E_CHARGE, MU0
 
 __all__ = [
-    "L31", "L34", "L32", "alpha_bs", "ip_sign", "ft_from_eps",
-    "bootstrap_current",
+    "L31", "L34", "L32", "alpha_bs", "ip_sign",
+    "bootstrap_current", "sauter_bootstrap", "calc_jbs",
 ]
 
 # Pre-factors of the two collisionality sums (models/mod_bootstrap_functions.f90).
@@ -221,9 +228,9 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
     psi_n : ndarray
         Normalised flux label, ``0`` at the axis.
     dP_dpsi, dTe_dpsi, dTi_dpsi : ndarray
-        Derivatives of total pressure [Pa], electron and ion pressure
-        [J m^-3] with respect to psi [Wb/rad].  They point outward when psi_bnd
-        > psi_axis.
+        Derivatives with respect to psi [Wb/rad]: total pressure in Pa,
+        electron and ion *temperature* in eV.  They point outward when
+        psi_bnd > psi_axis.
     ne : ndarray
         Electron density [m^-3].
     Te_eV, Ti_eV : ndarray
@@ -271,7 +278,12 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
 
     q = np.maximum(np.asarray(geom["q"], dtype=float), 0.5)
     ft = np.asarray(geom["ft"], dtype=float)
-    F = np.abs(np.asarray(geom["F"], dtype=float))
+    # ``F`` is kept SIGNED: ``F = R*B_phi``, so reversing the toroidal field
+    # reverses both B_phi and the parallel current, and j_tor must stay the same
+    # -- see the sign-invariance assertion in rung 10.  Note that JOREK's own
+    # ``bootstrap_current`` force-normalises ``Jb = |Jb| * sign(psi_bnd-psi_axis)``
+    # at the end; that belongs to the source term, not to this diagnostic.
+    F = np.asarray(geom["F"], dtype=float)
     R0 = np.asarray(geom["R0_geom"], dtype=float)
     eps = np.asarray(geom["eps"], dtype=float)
     B_avg = np.asarray(geom["B_avg"], dtype=float)
