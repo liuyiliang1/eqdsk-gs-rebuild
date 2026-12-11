@@ -359,6 +359,29 @@ The round trip is tested: forward-solve a constant `ZK`, invert it back, recover
 
 ---
 
+## Bootstrap current (`--ffprime-mode sauter-bootstrap`)
+
+This branch builds `<j>(psi_N) = j_bs + c_oh * j_oh` on **every** Picard pass:
+
+* `j_bs` is the Sauter (1999) bootstrap current, evaluated on the current
+  iterate's flux surfaces (`gsforge.bootstrap.flux_surface_metrics` supplies
+  `<B>`, `<B^2>`, `<1/R>`, `q`, `ft`, `eps`, `dA/dpsi`).  Its coefficients
+  `L31/L32/L34/alpha` are pinned against JOREK's compiled Fortran in rung 10.
+* `j_oh` carries the rest of the plasma current.  With a constant loop voltage
+  and Spitzer resistivity its *shape* is `T_e^{3/2}`; only its amplitude `c_oh`
+  is free, and `c_oh` follows from requiring the total to carry the requested
+  `Ip`.  `--ohmic-model flat` spreads it evenly instead.
+* `--tite-mode` decides which temperatures drive the fits: the table's own
+  `T_e`/`T_i` (`table`, the default) or `T = (T_e + T_i)/2` (`equal`, which is
+  what a single-temperature JOREK run can represent).
+
+The report gains a `bootstrap` block (`I_bs_MA`, `I_oh_MA`, `f_bs`, `c_oh`,
+`j_bs_peak_MA_m2`, `j_bs_peak_psi_n`, `j_in_min_core_MA_m2` and a per-pass
+`f_bs_history`).  Two unit conventions matter: temperature *gradients* enter
+`sauter_bootstrap` in **joules** per (Wb/rad), and `pprime` stays in the
+engine's per-`psi_N` convention (`gs_engine.assemble_load` divides by `dpsi`
+itself).
+
 ## Command-line reference
 
 ### `python -m gsforge` (equilibrium rebuild)
@@ -374,10 +397,15 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--edge-snap METRES` | blend width near the LCFS for X-point placement (`0.10` recommended) |
 | `--pin-axis-psi` / `--no-pin-axis-psi` | pin `psi_ax` (default) or `psi_bnd` |
 | `--current MA` | `auto`, a number, or the reference value; see [Plasma current](#plasma-current-and-ff) |
-| `--ffprime-mode {reference,jshape-ref,jshape-target,file}` | how `FF'` is obtained (`jshape-target` inverts a `<j>(psi_N)` column taken from the target table, see below) |
+| `--ffprime-mode {reference,jshape-ref,jshape-target,sauter-bootstrap,file}` | how `FF'` is obtained (`jshape-target` inverts a `<j>(psi_N)` column taken from the target table; `sauter-bootstrap` builds `j = j_bs(Sauter) + j_oh`, see below) |
 | `--ffprime-file PATH` | `FF'(psi_N)` when `--ffprime-mode file` |
 | `--jshape-file PATH` | target table carrying the current-profile column when `--ffprime-mode jshape-target` (defaults to `--target`) |
 | `--jshape-fallback {jshape-ref,sauter-bootstrap}` | what `jshape-target` falls back to when the table has no current column (default `jshape-ref`) |
+| `--bs-scale F` | multiply the Sauter bootstrap current (default `1.0`; a debug lever, not a physics knob) |
+| `--zeff F` | effective charge for the Sauter fits (default `1.0`, matching JOREK's hard-coded `ZZ = 1`) |
+| `--ohmic-model {spitzer,flat}` | shape of the ohmic part: `T_e^{3/2}` from a constant loop voltage (default) or evenly spread |
+| `--tite-mode {table,equal}` | temperatures driving the Sauter fits: the table's own `T_e`/`T_i` (default) or the single-fluid `T = (T_e+T_i)/2`, which is what `with_TiTe = .false.` can represent |
+| `--bs-psin-cutoff F` | taper the bootstrap current to zero beyond this `psi_N` (`1.0` = no cut, the default; JOREK's own `0.95` would cut a pedestal-top bump) |
 | `--ffprime-axis-smooth F` | core smoothing of the `FF'` shape |
 | `--ffprime-tilt T` | core↔edge current tilt (weak lever, see above) |
 | `--exterior-mode {free-boundary,ip-affine,affine}` | how the region outside the LCFS is filled |

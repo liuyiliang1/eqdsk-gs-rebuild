@@ -59,6 +59,7 @@ from . import gfile_io as io
 from . import contour as CT
 from . import gs_engine as E
 from . import free_boundary as FB
+from . import bootstrap as BSD
 from .const import MU0, E_CHARGE
 
 N_EXT = 193          # fallback only; the real value is derived from the g-file
@@ -235,7 +236,7 @@ def _col_of(hdr, candidates, fallback, names_only=False):
 
 
 JSHAPE_NAMES = ("j_tor", "j_tor(a/m2)", "currdens", "j(a/m2)", "j_a_m2",
-                "j_parallel", "电流密度", "j")
+                "j_parallel", "鐢垫祦瀵嗗害", "j")
 
 
 def load_target_jshape(*paths):
@@ -649,8 +650,91 @@ def _surface_stats(R, Z, psi_grid, psi_ax, psi_bnd, n_bins, ax_r=None, ax_z=None
     return Ravg, Rin, a
 
 
+def bootstrap_jshape(xn_tab, grid, psi_ax, psi_bnd, R, Z, F_of_xn, pprime, dpsi,
+                     ne_si, te_eV, ti_eV, ip_target_ma, zeff=1.0, bs_scale=1.0,
+                     ohmic_model="spitzer", tite_mode="equal", variant="standard",
+                     psin_cutoff=1.0):
+    """``<j>(psi_N)`` of the current iterate: Sauter ``j_bs`` plus ohmic ``j_oh``.
+
+    In steady state the loop voltage is constant on a flux surface and
+    ``j_oh = E / eta`` with Spitzer resistivity, so ``j_oh`` scales like
+    ``T_e^{3/2}``: its SHAPE is fixed by the temperature profile and only its
+    amplitude ``c_oh`` is free.  ``c_oh`` is set so that the total carries the
+    requested ``Ip``, which is also what fixes the bootstrap fraction
+    ``f_bs = I_bs / Ip``.
+
+    ``tite_mode`` decides which temperatures drive the fits: ``equal`` uses the
+    single-fluid ``T = (T_e + T_i)/2`` on both sides (this is what a JOREK run
+    with ``with_TiTe = .false.`` can actually represent), ``table`` uses the
+    table's own ``T_e`` and ``T_i``.
+    """
+    xn = np.asarray(xn_tab, dtype=float)
+    dpsi = float(dpsi)
+    geo = BSD.flux_surface_metrics(xn, R, Z, grid, float(psi_ax), float(psi_bnd),
+                                   F_of_xn, q_of_xn=None)
+
+    te = np.asarray(te_eV, dtype=float)
+    ti = np.asarray(ti_eV, dtype=float)
+    if str(tite_mode) == "equal":
+        t_eq = 0.5 * (te + ti)
+        te_fit, ti_fit = t_eq, t_eq
+    else:
+        te_fit, ti_fit = te, ti
+
+    # ``sauter_bootstrap`` divides by the JOULE temperatures, so the gradients
+    # have to be joule-per-flux as well (rung 10 pins that convention against
+    # JOREK's compiled Fortran).  ``pprime`` carries dP/dpsi_N; the Sauter fits
+    # want the PHYSICAL derivative dP/dpsi = pprime / dpsi.
+    d_te = np.gradient(te_fit, xn) / dpsi * E_CHARGE
+    d_ti = np.gradient(ti_fit, xn) / dpsi * E_CHARGE
+    # ``pprime`` carries dP/dpsi_N; the Sauter fits want the PHYSICAL derivative
+    # dP/dpsi, which is pprime / dpsi.
+    d_p = np.asarray(pprime, dtype=float) / dpsi
+    geom = dict(F=np.asarray(F_of_xn, dtype=float), B_avg=geo["B_avg"],
+                B2_avg=geo["B2_avg"], invR_A=geo["invR_A"],
+                R0_geom=geo["R0_geom"], q=geo["q"], ft=geo["ft"],
+                eps=geo["eps"], dA_dpsi=geo["dA_dpsi"])
+    bs = BSD.sauter_bootstrap(xn, dpsi, d_p, d_te, d_ti,
+                              np.asarray(ne_si, dtype=float),
+                              te_fit, ti_fit, geom, zeff=float(zeff))
+
+    j_bs = np.asarray(bs["j_tor"], dtype=float) * float(bs_scale)
+    if float(psin_cutoff) < 1.0:
+        j_bs = j_bs * 0.5 * (1.0 - np.tanh((xn - float(psin_cutoff)) / 0.02))
+
+    d_a = np.asarray(geo["dA_dpsi"], dtype=float) * dpsi      # m^2 per unit psi_N
+    ip_of = lambda j: float(np.trapezoid(np.asarray(j, dtype=float) * d_a, xn))
+    i_bs = ip_of(j_bs)
+
+    if str(ohmic_model) == "flat":
+        j_oh = np.ones_like(xn)
+    else:                                                     # "spitzer"
+        t_ax = max(float(te_fit[0]), 1.0)
+        j_oh = np.maximum(te_fit, 0.0) / t_ax
+        j_oh = j_oh ** 1.5
+    i_oh = ip_of(j_oh)
+
+    need = float(ip_target_ma) * 1e6 - i_bs
+    c_oh = need / i_oh if abs(i_oh) > 1e-30 else 0.0
+    j_tot = j_bs + c_oh * j_oh
+
+    peak = int(np.argmax(np.abs(j_bs)))
+    info = dict(
+        I_bs_MA=float(i_bs / 1e6), I_oh_MA=float(c_oh * i_oh / 1e6),
+        f_bs=float(i_bs / (float(ip_target_ma) * 1e6)) if ip_target_ma else 0.0,
+        c_oh=float(c_oh), zeff=float(zeff), bs_scale=float(bs_scale),
+        bs_variant=str(variant), ohmic_model=str(ohmic_model),
+        tite_mode=str(tite_mode),
+        j_bs_peak_MA_m2=float(np.abs(j_bs).max() / 1e6),
+        j_bs_peak_psi_n=float(xn[peak]),
+        j_in_min_core_MA_m2=float((j_bs + c_oh * j_oh)[: max(3, int(0.6 * xn.size))].min() / 1e6),
+        j_out_peak_MA_m2=float(j_tot[int(0.6 * xn.size):].max() / 1e6),
+    )
+    return j_tot, info
+
+
 def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16,
-                  axis_smooth=0.06, j_shape_override=None):
+                  axis_smooth=0.06, j_shape_override=None, bootstrap_ctx=None):
     """Self-consistent FF'(psi_N) inversion preserving the reference <j>(psi_N) shape.
 
     From the flux-surface-averaged toroidal current density
@@ -686,9 +770,12 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
         xn_j = np.asarray(j_shape_override[0], dtype=float)
         jj = np.asarray(j_shape_override[1], dtype=float)
         j_shape = np.interp(np.clip(xn_tab, xn_j.min(), xn_j.max()), xn_j, jj)
-        if abs(float(j_shape[0])) < 1e-12:
-            raise ValueError("j_shape_override: the current column vanishes at psi_N = 0")
-        j_shape = j_shape / abs(float(j_shape[0]))
+        peak = abs(float(j_shape[0]))
+        if peak < 1e-12:                      # hollow current: normalise by the peak
+            peak = float(np.max(np.abs(j_shape)))
+        if peak < 1e-12:
+            raise ValueError("j_shape_override is identically zero")
+        j_shape = j_shape / peak
     else:
         j_shape = j_ref / abs(float(j_ref[0]))
 
@@ -703,6 +790,11 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
 
     for it in range(1, max_passes + 1):
         jbar = j_shape * amp
+        # ``pprime`` enters here in the ENGINE's convention (per psi_N): see
+        # gs_engine.assemble_load:196 ``pp = interp(...)/dpsi``.  Feeding the
+        # physical dP/dpsi instead makes the Picard loop diverge (measured:
+        # Ip fell to -1.0 MA, max|dq| 28.4).  bootstrap_jshape converts to
+        # dP/dpsi itself because the Sauter fits are all SI.
         ffp = -MU0 * (dpsi_cur * jbar + R0 * pprime) / I0
         if axis_smooth and float(axis_smooth) > 0.0:
             ffp = smooth_ffprime_axis(xn_tab, ffp, psi_cut=float(axis_smooth))
@@ -716,13 +808,56 @@ def jshape_invert(g, dom, xn_tab, pprime, ip_target_ma, alpha=0.8, max_passes=16
         grid = psi_on_regular_grid(dom, out["psi"], R, Z, gref, psi_ax_ref,
                                    psi_bnd_ref, out["psi_ax"], out["psi_bnd"], snap=0.0)
         ax_r_cur, ax_z_cur = _axis_position(dom, out["psi"])
+        R0_prev, I0_prev = R0, I0
         R0, I0, A0 = _surface_stats(R, Z, grid, out["psi_ax"], out["psi_bnd"], n_psi,
                                     ax_r=ax_r_cur, ax_z=ax_z_cur)
+        # The surface averages form a fixed point of their own: with the full
+        # update the passes ring (2.843 -> 2.906 -> 3.039 -> 3.002 ...) and need
+        # ~19 passes to settle; half relaxation halves that (10 passes).
+        R0 = 0.5 * (R0_prev + R0)
+        I0 = 0.5 * (I0_prev + I0)
         j_now = -R0 * pprime / dpsi_cur - ffp * I0 / (MU0 * dpsi_cur)
         hist.append(dict(
             pass_id=it, ip_ma=float(out["ip_ma"]), dpsi=float(dpsi_cur),
             j_edge_ratio=float(abs(j_now[-1] / j_now[0])) if j_now[0] else 0.0,
         ))
+        if bootstrap_ctx is not None:
+            # The bootstrapped shape depends on THIS pass' geometry, so it has
+            # to be rebuilt from the iterate rather than frozen before the loop.
+            try:
+                f_tab = bootstrap_ctx["f_of_ffprime"](xn_tab, ffp)
+                bootstrap_ctx["f_last"] = f_tab
+            except ValueError as exc:
+                # Early passes can carry an FF' whose integral drives F^2 negative;
+                # F only feeds the Sauter geometry, so reusing the last admissible
+                # profile is safe and keeps the pass alive instead of aborting.
+                f_tab = bootstrap_ctx["f_last"]
+                bootstrap_ctx["f_fallbacks"] = bootstrap_ctx.get("f_fallbacks", 0) + 1
+                if bootstrap_ctx["f_fallbacks"] == 1:
+                    print("[ffprime] bootstrap: FF' not admissible for F^2 (%s); "
+                          "reusing the last admissible F profile" % exc)
+            j_new, bs_info = bootstrap_jshape(
+                xn_tab, grid, out["psi_ax"], out["psi_bnd"], R, Z, f_tab,
+                pprime, dpsi_cur,
+                bootstrap_ctx["ne_si"], bootstrap_ctx["te_eV"],
+                bootstrap_ctx["ti_eV"], float(ip_target_ma),
+                zeff=bootstrap_ctx["zeff"], bs_scale=bootstrap_ctx["bs_scale"],
+                ohmic_model=bootstrap_ctx["ohmic_model"],
+                tite_mode=bootstrap_ctx["tite_mode"],
+                psin_cutoff=bootstrap_ctx["psin_cutoff"])
+            peak = abs(float(j_new[0]))
+            if peak < 1e-12:
+                peak = float(np.max(np.abs(j_new)))
+            if peak > 1e-12:
+                j_new = j_new / peak
+                # Full step by default: the shape update converges on its own
+                # (10-pass Ip history, |Ip - target| < 5e-4) and mixing only
+                # smears it -- measured with relax = 0.5: q0 1.387 vs 1.341,
+                # LCFS rms 28.7 vs 25.1 mm, Delta_psi 0.766 vs 0.801.
+                relax = float(bootstrap_ctx.get("relax", 1.0))
+                j_shape = (1.0 - relax) * j_shape + relax * j_new
+                amp = ip_target_A / float(np.sum(j_shape * A0))
+            hist[-1]["bootstrap"] = bs_info
         err = abs(out["ip_ma"] - float(ip_target_ma))
         if best is None or err < best[0]:
             best = (err, out, ffp.copy(), j_now.copy())
@@ -804,7 +939,8 @@ def main(argv=None):
                     help="'auto' (keep the Ip the target produces, or reference Ip "
                          "when --ffprime-mode=jshape-ref) or a number in MA")
     ap.add_argument("--ffprime-mode",
-                    choices=("reference", "jshape-ref", "jshape-target", "file"),
+                    choices=("reference", "jshape-ref", "jshape-target",
+                             "sauter-bootstrap", "file"),
                     default="reference",
                     help="how to choose the FF'(psi_N) profile: 'reference' scales "
                          "the reference g-file df2 shape; 'jshape-ref' backs out "
@@ -813,6 +949,9 @@ def main(argv=None):
                          "'jshape-target' does the same for a <j>(psi_N) SHAPE read "
                          "from the target table's current column (or --jshape-file), "
                          "falling back to --jshape-fallback when there is none; "
+                         "'sauter-bootstrap' builds <j> = j_bs(Sauter) + j_oh "
+                         "(Spitzer T_e^3/2 shape) on every pass and lets the "
+                         "bootstrap fraction follow from Ip; "
                          "'file' reads FF'(psi_N) from --ffprime-file")
     ap.add_argument("--jshape-file", default=None,
                     help="external current-shape file for --ffprime-mode "
@@ -821,8 +960,27 @@ def main(argv=None):
     ap.add_argument("--jshape-fallback", choices=("jshape-ref", "sauter-bootstrap"),
                     default="jshape-ref",
                     help="what --ffprime-mode jshape-target does when the target "
-                         "table has no current column (default: jshape-ref, which is "
-                         "the documented behaviour; sauter-bootstrap lands in stage 2b)")
+                         "table has no current column (default: jshape-ref; "
+                         "sauter-bootstrap falls through to the Sauter branch)")
+    ap.add_argument("--bs-scale", type=float, default=1.0,
+                    help="multiply the Sauter bootstrap current by this factor "
+                         "(default 1.0; a debug lever, not a physics knob)")
+    ap.add_argument("--zeff", type=float, default=1.0,
+                    help="effective charge fed to the Sauter fits (default 1.0, "
+                         "matching JOREK's hard-coded ZZ = 1)")
+    ap.add_argument("--ohmic-model", choices=("spitzer", "flat"), default="spitzer",
+                    help="shape of the ohmic part of <j> in --ffprime-mode "
+                         "sauter-bootstrap: 'spitzer' uses the T_e^3/2 shape set by "
+                         "a constant loop voltage, 'flat' spreads it evenly")
+    ap.add_argument("--tite-mode", choices=("table", "equal"), default="table",
+                    help="which temperatures drive the Sauter fits: 'table' uses the "
+                         "target table's own T_e and T_i; 'equal' uses the "
+                         "single-fluid T = (T_e+T_i)/2, which is what a JOREK run "
+                         "with with_TiTe=.false. can actually represent")
+    ap.add_argument("--bs-psin-cutoff", type=float, default=1.0,
+                    help="zero the bootstrap current beyond this psi_N via a tanh "
+                         "taper (default 1.0 = no cut; JOREK's own default 0.95 "
+                         "would cut a pedestal-top bump)")
     ap.add_argument("--ffprime-file", default=None,
                     help="path to .npz (keys xn, ffp) or 2-column ASCII file for "
                          "--ffprime-mode file")
@@ -1010,34 +1168,63 @@ def main(argv=None):
         psn_j, j_tab = load_target_jshape(getattr(args, "jshape_file", None), args.target)
         if j_tab is None:
             fb = str(getattr(args, "jshape_fallback", "jshape-ref") or "jshape-ref")
-            if fb != "jshape-ref":
-                raise ValueError("--jshape-fallback %s is not wired yet (stage 2b); "
-                                 "use jshape-ref" % fb)
-            ff_mode = "jshape-ref"
+            ff_mode = "sauter-bootstrap" if fb == "sauter-bootstrap" else "jshape-ref"
             jshape_fell_back = True
             rep.setdefault("warnings", []).append(
-                "jshape-target fell back to jshape-ref: neither --jshape-file nor %s "
-                "carries a current-density column" % args.target)
-            print("[ffprime] jshape-target -> jshape-ref (no current column in %s)"
-                  % args.target)
+                "jshape-target fell back to %s: neither --jshape-file nor %s carries a "
+                "current-density column" % (ff_mode, args.target))
+            print("[ffprime] jshape-target -> %s (no current column in %s)"
+                  % (ff_mode, args.target))
         else:
             j_shape_src = (np.asarray(psn_j, dtype=float), np.asarray(j_tab, dtype=float))
             print("[ffprime] jshape-target: current shape from %d rows, j(0) = %+.4f"
                   % (len(psn_j), float(j_tab[0])))
 
+    bs_ctx = None
+    if ff_mode == "sauter-bootstrap":
+        # F(psi_N) has to be rebuilt from the pass' own FF', exactly the way the
+        # final profile table is written (same anchor), otherwise the geometry the
+        # Sauter fit sees would belong to a different equilibrium.
+        f_ref_tab = np.asarray(g["f"], dtype=float)
+        if str(getattr(args, "f_anchor", "edge")) == "edge":
+            f_edge_ref = float(f_ref_tab[-1])
+            f_of_ffprime = lambda xn, ffp: E.f_from_ffprime_edge(xn, ffp, f_edge_ref)
+        else:
+            f0_ref = float(f_ref_tab[0])
+            f_of_ffprime = lambda xn, ffp: E.f_from_ffprime(xn, ffp, f0_ref)
+        bs_ctx = dict(
+            pprime=pprime,
+            ne_si=ne_tab,
+            te_eV=te_tab * 1e3,
+            ti_eV=ti_tab * 1e3,
+            zeff=float(getattr(args, "zeff", 1.0)),
+            bs_scale=float(getattr(args, "bs_scale", 1.0)),
+            ohmic_model=str(getattr(args, "ohmic_model", "spitzer")),
+            tite_mode=str(getattr(args, "tite_mode", "table")),
+            psin_cutoff=float(getattr(args, "bs_psin_cutoff", 1.0)),
+            f_of_ffprime=f_of_ffprime,
+            f_last=np.interp(xn_tab, np.linspace(0.0, 1.0, f_ref_tab.size), f_ref_tab),
+        )
+        print("[ffprime] sauter-bootstrap: zeff=%.2f, tite_mode=%s, ohmic=%s, "
+              "bs_scale=%.3f, psin_cutoff=%.2f"
+              % (bs_ctx["zeff"], bs_ctx["tite_mode"], bs_ctx["ohmic_model"],
+                 bs_ctx["bs_scale"], bs_ctx["psin_cutoff"]))
+
     ax_sm_arg = getattr(args, "ffprime_axis_smooth", None)
     if ax_sm_arg is None:
-        axis_smooth = (0.06 if ff_mode in ("file", "jshape-ref", "jshape-target")
+        axis_smooth = (0.04 if ff_mode == "sauter-bootstrap"
+                       else 0.06 if ff_mode in ("file", "jshape-ref", "jshape-target")
                        else 0.0)
     else:
         axis_smooth = max(0.0, float(ax_sm_arg))
     ffp_axis_raw = None
     j_now = None
-    if ff_mode in ("jshape-ref", "jshape-target"):
+    if ff_mode in ("jshape-ref", "jshape-target", "sauter-bootstrap"):
         ip_tgt = ip_ref if current is None else float(current)
         out, ffprime_use, hist, j_now = jshape_invert(
             g, dom, xn_tab, pprime, ip_tgt, alpha=args.alpha,
-            axis_smooth=axis_smooth, j_shape_override=j_shape_src)
+            axis_smooth=axis_smooth, j_shape_override=j_shape_src,
+            bootstrap_ctx=bs_ctx)
         k = 1.0
     elif ff_mode == "file":
         if not args.ffprime_file:
@@ -1072,7 +1259,14 @@ def main(argv=None):
                         ffprime_mode=ff_mode, history=hist)
     if jshape_fell_back:
         rep["solve"]["ffprime_mode_requested"] = "jshape-target"
-        rep["solve"]["ffprime_mode_effective"] = "jshape-ref"
+        rep["solve"]["ffprime_mode_effective"] = ff_mode
+    if bs_ctx is not None:
+        bs_last = next((h["bootstrap"] for h in reversed(hist) if h.get("bootstrap")), None)
+        if bs_last is not None:
+            rep["bootstrap"] = dict(bs_last)
+            rep["bootstrap"]["passes"] = len(hist)
+            rep["bootstrap"]["f_bs_history"] = [
+                float(h["bootstrap"]["f_bs"]) for h in hist if h.get("bootstrap")]
     if ff_mode == "jshape-target":
         rep["solve"]["jshape_source"] = ("--jshape-file" if getattr(args, "jshape_file", None)
                                          else "--target")

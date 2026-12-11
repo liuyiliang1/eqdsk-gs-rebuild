@@ -232,8 +232,10 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
         Normalised flux label, ``0`` at the axis.
     dP_dpsi, dTe_dpsi, dTi_dpsi : ndarray
         Derivatives with respect to psi [Wb/rad]: total pressure in Pa,
-        electron and ion *temperature* in eV.  They point outward when
-        psi_bnd > psi_axis.
+        electron and ion *temperature energy* in **joules** (NOT eV -- the fits
+        form dimensionless log-gradients against the joule temperatures, so
+        multiply an eV-per-flux gradient by the elementary charge).  They point
+        outward when psi_bnd > psi_axis.
     ne : ndarray
         Electron density [m^-3].
     Te_eV, Ti_eV : ndarray
@@ -309,6 +311,10 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
     l32 = L32(ft, Nue, Z)
     alpha = alpha_bs(ft, Nui)
 
+    # The temperature LOG-gradients are dimensionless: (dT/dpsi) and T must be
+    # in the SAME unit.  ``Te_J``/``Ti_J`` are the joule values, so the caller
+    # must supply dTe_dpsi/dTi_dpsi in J per (Wb/rad) -- not eV.  Rung 10 pins
+    # this against JOREK's compiled Fortran, whose code units are consistent.
     jB = -F * Pe * (
         l31 * (dP_dpsi / Pe)
         + l32 * (dTe_dpsi / Te_J)
