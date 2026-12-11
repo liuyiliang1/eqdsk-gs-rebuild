@@ -480,6 +480,11 @@ deliberately does not claim the exact order.
   closed forms, and rung 10 reproduces them to `5e-5` (`dA/dpsi = pi a^2`,
   `dV/dpsi = 2 pi^2 R0 r/|grad psi|`, `B_avg = sqrt(F^2+|grad psi|^2)/R0`, ...).
   `sauter_sigma_neo` returns the Spitzer value to `1e-12` when `f_t = 0`.
+* The dict returned by `flux_surface_metrics` is a drop-in `geom` for both consumers:
+  it carries `q` (set to `q_calc`), keeps `R_ax` exactly as the caller passed it, uses the
+  analytic axis limit for the `psi_N = 0` level, and fills any level whose contour failed
+  to close by interpolating from its neighbours -- so a Picard loop can chain
+  metrics -> `sauter_bootstrap` -> `sauter_sigma_neo` without reshaping anything.
 
 **What is *not* claimed:** that the rebuilt equilibrium reproduces the reference field to
 some tolerance (impossible, different problem), that it is converged in mesh size beyond the

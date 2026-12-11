@@ -283,9 +283,8 @@ def metrics_checks():
     dpr = np.full(xn.size, -2.0e5)
     out = BS.flux_surface_metrics([0.0, 0.25, 0.50, 0.75, 0.90], R, Z, PSI, 0.0, 1.0,
                                   F_of_xn=np.full(xn.size, 3.0),
-                                  dpr_of_xn=dpr,
-                                  df2_of_xn=np.zeros(xn.size),
-                                  q_of_xn=1.0 + 2.0 * xn)
+                                  q_of_xn=1.0 + 2.0 * xn,
+                                  R_ax=R0)
 
     ok = True
     worst = 0.0
@@ -319,6 +318,23 @@ def metrics_checks():
     ok &= _assert("ft(psi_N=0) = 0 exactly", float(out["ft"][0]) == 0.0)
     ok &= _assert("ft rises outwards (0 < flanks, < 1)",
                   bool(np.all((out["ft"][1:] > 0.0) & (out["ft"][1:] < 1.0))))
+
+    # --- the returned dict must be usable as-is by the two consumers
+    ok &= _assert("R_ax is the caller's value, not the grid's left edge",
+                  abs(float(out["R_ax"]) - R0) < 1e-9)
+    ok &= _assert("a_lcfs = R_out - R_ax", abs(float(out["a_lcfs"]) - A_M) < 3e-3)
+    ok &= _assert("the dict carries a 'q' key for direct chaining", "q" in out)
+
+    k = 3
+    geo = {kk: (float(vv[k]) if np.ndim(vv) else vv) for kk, vv in out.items()}
+    jb = BS.sauter_bootstrap(float(out["psi_n"][k]), 1.0, -2.0e5, -2.0e3, -2.0e3,
+                             1.0e19, 800.0, 800.0, geo)
+    ok &= _assert("sauter_bootstrap takes the metrics dict directly",
+                  bool(all(np.isfinite(float(np.ravel(v)[0]))
+                           for v in (jb["jB"], jb["j_tor"], jb["ip_MA"]))))
+    sn = float(BS.sauter_sigma_neo(float(out["psi_n"][k]), 1.0e19, 800.0, geo, 1.5))
+    ok &= _assert("sauter_sigma_neo takes the metrics dict directly",
+                  bool(np.isfinite(sn) and sn > 0.0))
 
 
     # --- neoclassical conductivity: Spitzer value at ft -> 0, decreasing with ft

@@ -263,10 +263,10 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
         ``Nue``, ``Nui``  collisionalities
         ``ft``, ``eps``   inputs echoed back
     """
-    psi_n = np.asarray(psi_n, dtype=float)
-    ne = np.maximum(np.asarray(ne, dtype=float), 1e16)
-    Te_eV = np.maximum(np.asarray(Te_eV, dtype=float), 1e-3)
-    Ti_eV = np.maximum(np.asarray(Ti_eV, dtype=float), 1e-3)
+    psi_n = np.atleast_1d(np.asarray(psi_n, dtype=float))
+    ne = np.maximum(np.atleast_1d(np.asarray(ne, dtype=float)), 1e16)
+    Te_eV = np.maximum(np.atleast_1d(np.asarray(Te_eV, dtype=float)), 1e-3)
+    Ti_eV = np.maximum(np.atleast_1d(np.asarray(Ti_eV, dtype=float)), 1e-3)
     Te_J = Te_eV * E_CHARGE
     Ti_J = Ti_eV * E_CHARGE
 
@@ -275,24 +275,24 @@ def sauter_bootstrap(psi_n, dpsi_phys, dP_dpsi, dTe_dpsi, dTi_dpsi,
     P = Pe + Pi
     Rpe = Pe / P
 
-    dP_dpsi = np.asarray(dP_dpsi, dtype=float)
-    dTe_dpsi = np.asarray(dTe_dpsi, dtype=float)
-    dTi_dpsi = np.asarray(dTi_dpsi, dtype=float)
+    dP_dpsi = np.atleast_1d(np.asarray(dP_dpsi, dtype=float))
+    dTe_dpsi = np.atleast_1d(np.asarray(dTe_dpsi, dtype=float))
+    dTi_dpsi = np.atleast_1d(np.asarray(dTi_dpsi, dtype=float))
 
-    q = np.maximum(np.asarray(geom["q"], dtype=float), 0.5)
-    ft = np.asarray(geom["ft"], dtype=float)
+    q = np.maximum(np.atleast_1d(np.asarray(geom["q"], dtype=float)), 0.5)
+    ft = np.atleast_1d(np.asarray(geom["ft"], dtype=float))
     # ``F`` is kept SIGNED: ``F = R*B_phi``, so reversing the toroidal field
     # reverses both B_phi and the parallel current, and j_tor must stay the same
     # -- see the sign-invariance assertion in rung 10.  Note that JOREK's own
     # ``bootstrap_current`` force-normalises ``Jb = |Jb| * sign(psi_bnd-psi_axis)``
     # at the end; that belongs to the source term, not to this diagnostic.
-    F = np.asarray(geom["F"], dtype=float)
-    R0 = np.asarray(geom["R0_geom"], dtype=float)
-    eps = np.asarray(geom["eps"], dtype=float)
-    B_avg = np.asarray(geom["B_avg"], dtype=float)
-    B2_avg = np.asarray(geom["B2_avg"], dtype=float)
-    invR_A = np.asarray(geom["invR_A"], dtype=float)
-    dA_dpsi = np.asarray(geom["dA_dpsi"], dtype=float)
+    F = np.atleast_1d(np.asarray(geom["F"], dtype=float))
+    R0 = np.atleast_1d(np.asarray(geom["R0_geom"], dtype=float))
+    eps = np.atleast_1d(np.asarray(geom["eps"], dtype=float))
+    B_avg = np.atleast_1d(np.asarray(geom["B_avg"], dtype=float))
+    B2_avg = np.atleast_1d(np.asarray(geom["B2_avg"], dtype=float))
+    invR_A = np.atleast_1d(np.asarray(geom["invR_A"], dtype=float))
+    dA_dpsi = np.atleast_1d(np.asarray(geom["dA_dpsi"], dtype=float))
 
     Z = float(zeff)
     lnAe = 31.3 - np.log(np.sqrt(ne) / Te_eV)
@@ -421,8 +421,7 @@ def sauter_sigma_neo(psi_n, ne, Te_eV, geom, zeff=1.0):
 
 
 def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
-                         F_of_xn, dpr_of_xn, df2_of_xn, q_of_xn, n_lam=100,
-                         R_ax=None):
+                         F_of_xn, q_of_xn=None, n_lam=100, R_ax=None):
     """Exact flux-surface averages from a gridded flux function.
 
     Every average here is a *contour* integral with the physical weight
@@ -440,9 +439,10 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
         Poloidal flux on that grid, same units as ``psi_axis``/``psi_bnd``.
     psi_axis, psi_bnd : float
         Flux values at the magnetic axis and the LCFS.
-    F_of_xn, dpr_of_xn, df2_of_xn, q_of_xn : ndarray
-        ``F = R*B_phi`` / ``p'`` / ``FF'`` / ``q`` sampled on
-        ``xn = linspace(0, 1, N)``; they are interpolated with a monotone cubic.
+    F_of_xn, q_of_xn : ndarray, optional
+        ``F = R*B_phi`` / ``q`` sampled on ``xn = linspace(0, 1, N)``; they are
+        interpolated with a monotone cubic. ``q_of_xn`` is optional -- omit it
+        and ``q_eq`` comes back as NaN; ``q_calc`` never needs it.
     n_lam : int
         Quadrature points in pitch angle for the trapped fraction.
 
@@ -463,9 +463,8 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
     dpsi = float(psi_bnd) - float(psi_axis)
     xn_src = np.linspace(0.0, 1.0, np.asarray(F_of_xn, dtype=float).size)
     Fs = PchipInterpolator(xn_src, np.asarray(F_of_xn, float), extrapolate=True)
-    dprs = PchipInterpolator(xn_src, np.asarray(dpr_of_xn, float), extrapolate=True)
-    df2s = PchipInterpolator(xn_src, np.asarray(df2_of_xn, float), extrapolate=True)
-    qs = PchipInterpolator(xn_src, np.asarray(q_of_xn, float), extrapolate=True)
+    qs = (None if q_of_xn is None
+          else PchipInterpolator(xn_src, np.asarray(q_of_xn, float), extrapolate=True))
 
     spl = RectBivariateSpline(Z, R, psi, kx=3, ky=3, s=0)
     lam_grid = np.linspace(0.0, 1.0, int(n_lam))[:-1]
@@ -486,10 +485,20 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
 
     for i, lv in enumerate(levels):
         F_val = float(Fs(lv))
-        dpr_val = float(dprs(lv))
-        df2_val = float(df2s(lv))
         out["F"][i] = F_val
-        out["q_eq"][i] = abs(float(qs(lv)))
+        if qs is not None:
+            out["q_eq"][i] = abs(float(qs(lv)))
+
+        if lv <= 0.0:
+            # analytic axis limit: the lv = 0 "surface" degenerates to a point
+            out["R_A"][i] = R_ax
+            out["invR_A"][i] = 1.0 / R_ax
+            out["invR2_V"][i] = 1.0 / (R_ax * R_ax)
+            out["R0_geom"][i] = R_ax
+            out["B_avg"][i] = abs(F_val) / R_ax
+            out["B2_avg"][i] = (F_val / R_ax) ** 2
+            out["eps"][i] = 0.0
+            continue
 
         poly = contour_path(R, Z, psi, float(psi_axis) + np.clip(lv, 0.005, 0.998) * dpsi)
         if poly is None or poly.shape[0] < 6:
@@ -532,7 +541,17 @@ def flux_surface_metrics(levels, R, Z, psi_grid, psi_axis, psi_bnd,
         out["R0_geom"][i] = 0.5 * (rmax + rmin)
         out["eps"][i] = max(0.5 * (rmax - rmin) / out["R0_geom"][i], 1e-4) if lv > 0 else 1e-4
 
-    out["R_ax"] = float(R.min())
+    out["R_ax"] = float(R_ax)
+    out["q"] = out["q_calc"].copy()
+
+    # a level whose contour failed to close leaves NaN behind; fill it from its
+    # neighbours by linear interpolation, so a Picard loop never sees a poisoned
+    # point (the axis and the two extreme levels keep their analytic values).
+    for k in names:
+        v = out[k]
+        good = np.isfinite(v)
+        if good.sum() >= 2 and not good.all():
+            out[k] = np.interp(out["psi_n"], out["psi_n"][good], v[good])
     return out
 
 
