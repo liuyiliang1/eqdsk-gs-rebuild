@@ -35,8 +35,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import gfile_io as io                # noqa: E402
-from eqdsk_gs_rebuild import rebuild as RB                 # noqa: E402
+from gsforge import gfile_io as io                # noqa: E402
+from gsforge import rebuild as RB                 # noqa: E402
 
 REF = os.environ.get("EQDSK_REF", "")
 TGT = os.path.join(ROOT, "examples", "synthetic_target.csv")

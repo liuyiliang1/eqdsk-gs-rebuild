@@ -31,8 +31,8 @@ jobs:
 
       - name: Console scripts resolve
         run: |
-          eqdsk-gs-rebuild --help
-          eqdsk-transport-inverse --help
+          gsforge --help
+          gsforge-transport --help
 
       - name: Test ladder (data-free subset)
         run: python tests/run_all.py

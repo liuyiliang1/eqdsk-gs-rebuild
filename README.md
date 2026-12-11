@@ -1,4 +1,6 @@
-# eqdsk-gs-rebuild
+# GSForge
+
+**Grad–Shafranov equilibrium toolkit for tokamak boundary modelling.**
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
@@ -59,15 +61,15 @@ JOREK `model600` sources, with the exact file:line references kept in the code d
 Requires Python 3.10+ (NumPy 2 / SciPy / a compiled `gmsh` extension).
 
 ```bash
-git clone https://github.com/liuyiliang1/eqdsk-gs-rebuild.git
-cd eqdsk-gs-rebuild
+git clone https://github.com/liuyiliang1/gsforge.git
+cd gsforge
 python -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e .
 ```
 
 `pip install -e .` installs the package and the two console scripts
-`eqdsk-gs-rebuild` and `eqdsk-transport-inverse`. Running `python -m eqdsk_gs_rebuild` works
+`gsforge` and `gsforge-transport`. Running `python -m gsforge` works
 identically without installing, as long as the repository root is on `sys.path`.
 
 Dependencies (from `requirements.txt`): `numpy>=2.0`, `scipy>=1.10`, `gmsh>=4.11`,
@@ -87,7 +89,7 @@ parts of the pipeline — profile writing, the inverse-transport round trip, the
 oracle — run without one:
 
 ```bash
-python -m eqdsk_gs_rebuild --help
+python -m gsforge --help
 python tests/rung2_operator_order.py        # discretisation order, synthesises its own case
 python tests/rung6_profile_files.py         # JOREK profile-file format, synthesises its own case
 python tests/run_all.py                     # the whole ladder; rungs without a g-file print SKIP
@@ -96,7 +98,7 @@ python tests/run_all.py                     # the whole ladder; rungs without a 
 With a g-file of your own:
 
 ```bash
-python -m eqdsk_gs_rebuild \
+python -m gsforge \
   --reference /path/to/your/gfile \
   --target    examples/synthetic_target.csv \
   --outdir    out/rebuild
@@ -157,7 +159,7 @@ Two properties of this kind of g-file are worth knowing before you point the too
 
 ### Reference g-file
 
-Any EQDSK file readable by the built-in reader (`eqdsk_gs_rebuild/gfile_io.py`): ASCII, the
+Any EQDSK file readable by the built-in reader (`gsforge/gfile_io.py`): ASCII, the
 usual 5-line header followed by `nh`-row `psirz` blocks and the 1-D `fpol` / `pres` / `ffprim`
 / `pprime` / `qpsi` arrays. `normal = .true.` (the `psirz` map is stored `[Z, R]` and the writer
 emits the *normal* style JOREK's `get_eqdsk_style` expects; a transposed map reads fine and
@@ -312,13 +314,13 @@ A fixed-boundary solve fixes all three anchors only if you tell it to:
 ## Inverse transport: which `ZK_perp` / `D_perp` keep a profile steady?
 
 The four files above describe an equilibrium; they do not say how much transport you need to
-*hold* it. `eqdsk_gs_rebuild.transport_inverse` answers that: given the target
+*hold* it. `gsforge.transport_inverse` answers that: given the target
 `rho(psi_N)`, `T(psi_N)` and the total heating power, it integrates the steady,
 flux-surface-averaged balance and writes the two JOREK profile files for `zk_perp_file` /
 `d_perp_file`, plus the matching namelist source amplitudes.
 
 ```bash
-python -m eqdsk_gs_rebuild.transport_inverse \
+python -m gsforge.transport_inverse \
   --gfile <g-file> --rho <jorek_density> --temp <jorek_temperature> \
   --power-MW 20 --part-total 3.3e22 --central-mass 1 --outdir out/inverse
 ```
@@ -359,7 +361,7 @@ The round trip is tested: forward-solve a constant `ZK`, invert it back, recover
 
 ## Command-line reference
 
-### `python -m eqdsk_gs_rebuild` (equilibrium rebuild)
+### `python -m gsforge` (equilibrium rebuild)
 
 Required: `--reference`, `--target`, `--outdir`.
 
@@ -385,7 +387,7 @@ Required: `--reference`, `--target`, `--outdir`.
 | `--sol-extension`, `--sol-rho-floor`, `--sol-rho-width`, `--sol-T-floor`, `--sol-T-width` | C1 SOL tail past `psi_N = 1` |
 | `--central-density` | `central_density` matching the namelist (default 0.96067 for the reference case) |
 
-### `python -m eqdsk_gs_rebuild.transport_inverse`
+### `python -m gsforge.transport_inverse`
 
 | option | meaning |
 |---|---|
@@ -494,13 +496,13 @@ case in [The reference case](#the-reference-case).
 ## Repository layout
 
 ```
-eqdsk_gs_rebuild/
+gsforge/
   const.py             physical constants and the normalisation factors
   gfile_io.py          EQDSK reader/writer (normal-vs-wall style, BOM-safe)
   contour.py           LCFS contour extraction (marching squares + shoelace area)
   gs_engine.py         the Grad–Shafranov operator, conventions, `dpr`/`df2`
   gs_fem.py            P1/P2 FEM assembly and the Dirichlet solve
-  rebuild.py           the end-to-end chain (CLI `python -m eqdsk_gs_rebuild`)
+  rebuild.py           the end-to-end chain (CLI `python -m gsforge`)
   free_boundary.py     virtual-coil least-squares feedback for the exterior mode
   profiles.py          `jorek_density` / `jorek_temperature` / `jorek_ffprime` writers
   make_jorek_inputs.py assemble a complete JOREK input directory
@@ -543,11 +545,11 @@ If this code contributes to a publication, cite the repository (`CITATION.cff` i
 machine-readable and GitHub renders a "Cite this repository" button):
 
 ```bibtex
-@software{eqdsk_gs_rebuild,
-  title  = {eqdsk-gs-rebuild: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table},
+@software{gsforge,
+  title  = {gsforge: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table},
   author = {Liu, Yiliang},
   year   = {2026},
-  url    = {https://github.com/liuyiliang1/eqdsk-gs-rebuild},
+  url    = {https://github.com/liuyiliang1/gsforge},
   note   = {Developed in collaboration with the AI assistants Google Gemini and DeepSeek}
 }
 ```

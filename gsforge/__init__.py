@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Package init for eqdsk_gs_rebuild.
+"""Package init for gsforge.
 
 Importing the package must not pull in gmsh: gmsh is a compiled extension that
 initialises global state on import, and the profile/g-file helpers are useful

@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software in a publication, please cite it as below."
 type: software
-title: "eqdsk-gs-rebuild: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table"
+title: "GSForge: rebuild a JOREK equilibrium from an EFIT g-file and a target profile table"
 abstract: >
   Fixed-boundary Grad-Shafranov equilibrium reconstruction driven by a reference EQDSK
   g-file and a target profile table, producing the four input files JOREK reads at
@@ -15,8 +15,8 @@ authors:
 version: "0.1.0"
 date-released: "2026-12-10"
 license: MIT
-url: "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
-repository-code: "https://github.com/liuyiliang1/eqdsk-gs-rebuild"
+url: "https://github.com/liuyiliang1/gsforge"
+repository-code: "https://github.com/liuyiliang1/gsforge"
 keywords:
   - tokamak
   - equilibrium

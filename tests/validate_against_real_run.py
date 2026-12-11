@@ -25,8 +25,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild.gfile_io import read_eqdsk                 # noqa: E402
-from eqdsk_gs_rebuild.transport_inverse import (                 # noqa: E402
+from gsforge.gfile_io import read_eqdsk                 # noqa: E402
+from gsforge.transport_inverse import (                 # noqa: E402
     Norm, _interp2, dep_shape, flux_geometry, main, shape_volume_integral)
 
 RUN = os.environ.get("JOREK_RUN_DIR", "")

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Self-checking validation ladder for eqdsk_gs_rebuild.
+"""Self-checking validation ladder for gsforge.
 
 Each rung checks ONE link of the chain and is independent of the others, so a
 failure tells you which link broke instead of "the answer is wrong".

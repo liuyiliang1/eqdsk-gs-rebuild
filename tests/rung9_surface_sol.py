@@ -32,9 +32,9 @@ ROOT = os.path.dirname(HERE)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import contour as CT   # noqa: E402
-from eqdsk_gs_rebuild import gfile_io as io  # noqa: E402
-from eqdsk_gs_rebuild import rebuild as RB   # noqa: E402
+from gsforge import contour as CT   # noqa: E402
+from gsforge import gfile_io as io  # noqa: E402
+from gsforge import rebuild as RB   # noqa: E402
 
 FAIL = []
 

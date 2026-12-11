@@ -12,9 +12,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import const                            # noqa: E402
-from eqdsk_gs_rebuild.gfile_io import read_eqdsk               # noqa: E402
-from eqdsk_gs_rebuild.transport_inverse import (               # noqa: E402
+from gsforge import const                            # noqa: E402
+from gsforge.gfile_io import read_eqdsk               # noqa: E402
+from gsforge.transport_inverse import (               # noqa: E402
     Norm, build_output, composite_dep_shape, cumulative, dep_shape,
     flux_geometry, invert, read_profile, shape_volume_integral)
 

@@ -1211,7 +1211,7 @@ def _write_report(outdir, rep):
     pa = rep["profiles"]
     so = rep["solve"]
     lines = []
-    lines.append("# eqdsk_gs_rebuild - run report\n")
+    lines.append("# gsforge - run report\n")
     lines.append("## reference\n")
     rf = rep["reference"]
     lines.append(f"- file `{rf['path']}`, grid {rf['nr']} x {rf['nz']}")

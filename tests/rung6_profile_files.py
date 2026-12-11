@@ -39,9 +39,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import make_jorek_inputs as MJ       # noqa: E402
-from eqdsk_gs_rebuild import profiles as P                  # noqa: E402
-from eqdsk_gs_rebuild.const import MU0                      # noqa: E402
+from gsforge import make_jorek_inputs as MJ       # noqa: E402
+from gsforge import profiles as P                  # noqa: E402
+from gsforge.const import MU0                      # noqa: E402
 
 
 def build_case(n_psi, psi_max_sol=0.4):

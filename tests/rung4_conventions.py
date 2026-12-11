@@ -34,8 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import gfile_io as io             # noqa: E402
-from eqdsk_gs_rebuild.const import MU0, E_CHARGE        # noqa: E402
+from gsforge import gfile_io as io             # noqa: E402
+from gsforge.const import MU0, E_CHARGE        # noqa: E402
 
 REF = os.environ.get("EQDSK_REF", "")
 

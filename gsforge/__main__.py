@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""``python -m eqdsk_gs_rebuild`` entry point."""
+"""``python -m gsforge`` entry point."""
 import sys
 
 from .rebuild import main

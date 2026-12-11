@@ -26,8 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from eqdsk_gs_rebuild import gfile_io as io          # noqa: E402
-from eqdsk_gs_rebuild import contour as CT           # noqa: E402
+from gsforge import gfile_io as io          # noqa: E402
+from gsforge import contour as CT           # noqa: E402
 
 GS = CT   # the callable moved to contour.py; keep the old spelling in the body
 
