@@ -35,7 +35,7 @@ Written by the repository owner together with two AI assistants — **Google Gem
 | [Boundary geometry](#boundary-geometry-x-point-and-psi-at-the-axis) | X-point drift, `--edge-snap`, `--pin-axis-psi` |
 | [Inverse transport](#inverse-transport-which-zk_perp--d_perp-keep-a-profile-steady) | the second mode |
 | [Command-line reference](#command-line-reference) | both entry points |
-| [Tests](#tests-the-nine-rung-ladder) | the rung ladder and its measured output |
+| [Tests](#tests-the-ten-rung-ladder) | the rung ladder and its measured output |
 | [Limitations](#limitations-and-known-issues) | read this before trusting a number |
 | [Contributing](#contributing) · [Citation](#citation) · [License](#license) | |
 
@@ -403,7 +403,7 @@ Run either module with `--help` for the authoritative option list.
 
 ---
 
-## Tests: the nine-rung ladder
+## Tests: the ten-rung ladder
 
 ```bash
 python tests/run_all.py --reference <g-file>        # the full ladder
@@ -424,6 +424,7 @@ Each rung pins one link in the chain, so a failure names the broken link instead
 | 7 | the inverted `ZK_perp`/`D_perp` close a round trip (forward-solve a constant `ZK`, invert it back: `2.5e-3`), and the written files satisfy `check_num_prof` | a lost `3/2` or a stray `rho` in the flux-surface balance is wrong by 2–7× and looks plausible |
 | 8 | end-to-end: `jorek_ffprime / eqdsk_new.df2 = 1.0`, `F(1) = F_vac`, `eqdsk_new` X-point `< 0.5 mm`, independent full-wall P2 JOREK-like GS X-point drift `< 1.5 mm` | a missing `/dpsi` in `jorek_ffprime`, or an exterior surface-current sheet, shifts X-points by tens to hundreds of mm once JOREK solves GS |
 | 9 | surface statistics close on the LCFS area (`0.3 %`) and the SOL tails are C1 at `psi_N = 1` | pixel-binned shell areas overshot the LCFS area by 49.86 % and injected 67.0 mm RMS noise into `<R>`, which then fed `J_phi` inversion |
+| 10 | the Sauter `L31` / `L34` / `L32` / `alpha` coefficients match JOREK's own `bootstrap_current` (compiled-Fortran oracle, 30 points, agreement `< 1e-12`) | a dropped `(1 - f_t)` factor or a swapped `Zeff` in one of the four sums shifts `I_bs` by tens of percent, and the equilibrium still closes and still looks smooth |
 
 `test_encoding.py` runs inside rung 1 and is also callable alone: it fails on a BOM or on
 double-encoded comment text — neither of which breaks a run, both of which make the docs
@@ -431,7 +432,7 @@ untrustworthy.
 
 Rungs 1, 3, 4, 5, 7, 8 and 9 need `EQDSK_REF` (or `--reference`) pointing at a readable
 g-file; rung 8 additionally needs a target table (default `examples/synthetic_target.csv`); rungs 2 and 6
-synthesise their own cases. A rung that cannot run exits with code `77` and prints `SKIP`,
+synthesise their own cases, and rung 10 reads only the shipped oracle table. A rung that cannot run exits with code `77` and prints `SKIP`,
 and **`SKIP` is not `PASS`**: `run_all.py` maps `77` to `SKIP` and says so in its last line.
 
 Measured on the reference g-file at `lc = 0.03`:
@@ -507,7 +508,9 @@ gsforge/
   profiles.py          `jorek_density` / `jorek_temperature` / `jorek_ffprime` writers
   make_jorek_inputs.py assemble a complete JOREK input directory
   transport_inverse.py inverse steady-state transport (CLI)
-tests/                 the nine-rung ladder, encoding test, manual JOREK validation
+  bootstrap.py         Sauter bootstrap current, ported from JOREK's Fortran
+tests/                 the ten-rung ladder, encoding test, manual JOREK validation
+tests/data/            the compiled-Fortran coefficient oracle used by rung 10
 examples/              an analytic target table -- no device data ships here
 ```
 

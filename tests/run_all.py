@@ -10,8 +10,12 @@ failure tells you which link broke instead of "the answer is wrong".
     rung 4  conventions (dpr / df2 are dp/dpsi and 0.5 d(F^2)/dpsi)
     rung 5  a solved equilibrium reproduces its OWN profiles (self-consistency)
     rung 6  the written JOREK files satisfy read_num_profiles.f90
+    rung 7  the inverse-transport solver recovers the coefficients it was given
+    rung 8  the X-point threading stays stable as the mesh is refined
     rung 9  surface statistics close to the LCFS area, and the SOL extension
             is strictly decreasing and C1 at psi_N = 1
+    rung 10 the Sauter bootstrap coefficients match JOREK's own Fortran
+            (tests/data/bootstrap_coef_ref.txt is the compiled-Fortran oracle)
 
 Usage:
     python tests/run_all.py [--reference <g-file>] [--quick]
@@ -38,6 +42,7 @@ RUNGS = [
     ("7  inverse transport",  "rung7_transport_inverse.py", True),
     ("8  X-point stability",  "rung8_xpoint_stability.py", True),
     ("9  surface + SOL",      "rung9_surface_sol.py",      True),
+    ("10 bootstrap coeffs",   "rung10_bootstrap.py",      False),
 ]
 
 
