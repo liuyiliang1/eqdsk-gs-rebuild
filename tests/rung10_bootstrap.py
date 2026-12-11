@@ -141,6 +141,27 @@ def behaviour_checks():
     except ValueError:
         raised = True
     ok &= _assert("central_density = 0 raises ValueError", raised)
+    # --- dict interface (``calc_jbs``) must agree with the slot interface
+    prof = dict(rho=p["rho0"], rho_x=p["rho_x"], rho_y=p["rho_y"],
+                Ti=p["Ti0"], Ti_x=p["Ti0_x"], Ti_y=p["Ti0_y"],
+                Te=p["Te0"], Te_x=p["Te0_x"], Te_y=p["Te0_y"],
+                ps_x=p["ps0_x"], ps_y=p["ps0_y"],
+                q=p["q"], ft=p["ft"], B_average=p["B_average"])
+    jb_dict = BS.calc_jbs(np.asarray(p["psi_norm"]), prof,
+                          R=np.asarray(p["R"]), Z=np.asarray(p["Z"]),
+                          F0=p["F0"], R_axis=p["R_axis"], minRad=p["minRad"],
+                          psi_axis=p["psi_axis"], psi_bnd=p["psi_bnd"],
+                          central_density=p["central_density"])
+    ok &= _assert("calc_jbs agrees with bootstrap_current to 1e-14",
+                  abs(float(jb_dict) - float(jb)) <= 1e-14 * max(1.0, abs(float(jb))))
+
+    try:
+        BS.calc_jbs(np.asarray(0.5), {"rho": 1.0}, R=1.0)
+        raised_missing = False
+    except KeyError:
+        raised_missing = True
+    ok &= _assert("calc_jbs raises KeyError on incomplete profiles", raised_missing)
+
     return ok
 
 

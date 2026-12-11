@@ -339,5 +339,68 @@ def surface_bootstrap_current(xn, geo, *, q, pprime_SI, ne, Te_eV, Ti_eV,
 
     return dict(j=j_SI, j_code=j_code, ip_MA=ip / 1e6, eps=eps, rho_c=rho_c,
                 ft=ft, bue=B_avg_c, R=R_c, dpsi_c=dpsi_c, pprime_c=pprime_c,
-                dP_dpsi=dP_dpsi)
+                dP_dpsi=dP_dpsi, jdotB=j_SI * (B0 * B_avg_c))
+
+
+def calc_jbs(psi_norm, profiles, R, Z=None, **kwargs):
+    """``bootstrap_current`` with dict-valued profiles.
+
+    A thin convenience wrapper so callers do not have to spell out every
+    ``rho_x`` / ``Ti0_y`` slot: it forwards the seven profile arrays (and their
+    (R, Z) gradients) from a mapping and passes everything else straight
+    through.
+
+    Parameters
+    ----------
+    psi_norm : ndarray
+        Normalised flux label, ``psi/psi_bnd`` (JOREK's convention, 1 on the
+        boundary).
+    profiles : dict
+        Required keys ``rho, rho_x, rho_y, Ti, Ti_x, Ti_y, Te, Te_x, Te_y``;
+        optional ``q, ft, B_average, F_local, eps_local``.  Any of the optional
+        keys given in ``profiles`` is overridden by an explicit keyword.
+    R, Z : ndarray
+        Cylindrical coordinates in code units.
+    kwargs
+        Everything else :func:`bootstrap_current` accepts.
+
+    Returns
+    -------
+    ndarray
+        ``Jb`` in code units of toroidal current density.
+    """
+    R = np.asarray(R, dtype=float)
+    Z = np.zeros_like(R) if Z is None else np.asarray(Z, dtype=float)
+    merged = dict(profiles)
+    merged.update(kwargs)
+
+    required = ("rho", "rho_x", "rho_y", "Ti", "Ti_x", "Ti_y",
+                "Te", "Te_x", "Te_y")
+    missing = [k for k in required if k not in merged]
+    if missing:
+        raise KeyError("calc_jbs: profiles is missing " + ", ".join(missing))
+
+    slots = dict(
+        R=R, Z=Z, psi_norm=np.asarray(psi_norm, dtype=float),
+        rho0=merged["rho"], rho_x=merged["rho_x"], rho_y=merged["rho_y"],
+        Ti0=merged["Ti"], Ti0_x=merged["Ti_x"], Ti0_y=merged["Ti_y"],
+        Te0=merged["Te"], Te0_x=merged["Te_x"], Te0_y=merged["Te_y"],
+    )
+    # the psi gradient is geometric input, not a profile: accept both spellings
+    for alias, target in (("ps_x", "ps0_x"), ("ps_y", "ps0_y"),
+                          ("ps0_x", "ps0_x"), ("ps0_y", "ps0_y")):
+        if alias in merged:
+            slots[target] = merged.pop(alias)
+    for name in ("ps0_x", "ps0_y"):
+        if name not in slots:
+            raise KeyError(
+                "calc_jbs: %s is missing; pass the |grad psi| components, e.g. "
+                "profiles={'ps_x': <|grad psi|>, 'ps_y': 0.0}" % name)
+    for opt in ("q", "ft", "B_average", "F_local", "eps_local"):
+        if opt in merged:
+            slots[opt] = merged.pop(opt)
+    for key in required:
+        merged.pop(key, None)
+    slots.update(merged)
+    return bootstrap_current(**slots)
 
